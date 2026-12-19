@@ -943,9 +943,9 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   position: fixed;
   left: 0;
   top: 0;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.001;
   pointer-events: none;
   z-index: -1;
 }
@@ -990,3 +990,82 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 
 .city-mode .hint { opacity: 0; }
+
+
+/* ---------- Gesture HUD (v4) ---------- */
+.gesture-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(132px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+.gesture-hud .gesture-pill {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  pointer-events: auto;
+  padding-right: 6px;
+}
+.gesture-dot.is-live {
+  background: #9ef0b0;
+  box-shadow: 0 0 10px rgba(158, 240, 176, 0.95);
+}
+.gesture-help {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(232, 197, 130, 0.45);
+  background: rgba(232, 197, 130, 0.12);
+  color: #f4dca6;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.gesture-next-hint {
+  margin: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: rgba(248, 244, 236, 0.72);
+  background: rgba(8, 13, 26, 0.45);
+  white-space: nowrap;
+}
+.gesture-legend {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(8, 13, 26, 0.82);
+  border: 1px solid rgba(232, 197, 130, 0.26);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: rgba(248, 244, 236, 0.86);
+  font-size: 12px;
+  line-height: 1.8;
+  pointer-events: auto;
+}
+.gesture-legend b {
+  color: #f0c97d;
+  font-weight: 500;
+  margin-right: 6px;
+}
+.gesture-hud.has-error .gesture-pill {
+  border-color: rgba(255, 140, 120, 0.5);
+}
+@media (max-width: 600px) {
+  .gesture-hud { bottom: calc(150px + env(safe-area-inset-bottom)); }
+  .lightbox-open .gesture-hud { top: auto; bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .gesture-next-hint { font-size: 10px; }
+}
+
+.lightbox-open .gesture-hud { bottom: calc(22px + env(safe-area-inset-bottom)); }

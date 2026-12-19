@@ -42,6 +42,19 @@ export type GlobeHandle = {
   /** Zoom by a multiplicative factor (<1 zooms in). In overview, zooming in past a threshold enters the focused city. */
   zoomScale: (factor: number) => void;
   setFocusEnabled: (enabled: boolean) => void;
+  /** Gesture rotation with inertia (radians). */
+  gestureRotate: (dx: number, dy: number) => void;
+  /** Immediately pause auto-rotation / idle spin (hand detected). */
+  pauseAutoRotate: () => void;
+  /** Focus + highlight the country under the screen centre. Returns its English name (or null over ocean). */
+  focusCenterCountry: () => string | null;
+  getCenterCountry: () => string | null;
+  /** Memory id to zoom into for the currently focused country (falls back to nearest focused memory). */
+  getCountryTargetMemoryId: () => string | null;
+  getQuaternion: () => [number, number, number, number];
+  getRadius: () => number;
+  /** Screen-space bounds of the floating photo frames (CSS px), for tests. */
+  getPhotoScreenBounds: () => Array<{ index: number; left: number; right: number; top: number; bottom: number }>;
 };
 
 type GlobeOptions = {
@@ -51,6 +64,7 @@ type GlobeOptions = {
   onPhotoTap?: (memoryId: string, index: number) => void;
   onFocusChange?: (id: string | null) => void;
   onCityChange?: (id: string | null) => void;
+  onCountryFocus?: (country: string | null) => void;
 };
 
 type Marker = {
@@ -638,6 +652,12 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   let cityId: string | null = null;
   let photoIndex = 0;
   let lastFocusFilamentAt = 0;
+  let centerCountry: string | null = null;
+  let countryFocusMemory: string | null = null;
+  let inertiaYaw = 0;
+  let inertiaPitch = 0;
+  let lastGestureRotateAt = 0;
+  let photoScreenShiftPx = 0;
 
   type Filament = {
     curve: THREE.Curve<THREE.Vector3>;
@@ -1484,6 +1504,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     dragging = true;
     pointerMoved = false;
+    inertiaYaw = 0;
+    inertiaPitch = 0;
     lastPointer = { x: event.clientX, y: event.clientY };
     if (activePointers.size === 2) {
       const points = [...activePointers.values()];
@@ -1514,6 +1536,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     if (dragging && pointerMoved) {
       flyTarget = null;
       resolveFlight();
+      clearCenterCountry();
       rotateInternal(-dx * 0.005, -dy * 0.0042);
     }
     lastPointer = { x: event.clientX, y: event.clientY };
@@ -1603,6 +1626,163 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     return Promise.resolve();
   }
 
+  function vectorToLatLng(v: THREE.Vector3): { lat: number; lng: number } {
+    const n = v.clone().normalize();
+    const lat = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(n.y, -1, 1)));
+    const theta = THREE.MathUtils.radToDeg(Math.atan2(n.z, -n.x));
+    let lng = theta - 180;
+    while (lng < -180) lng += 360;
+    while (lng > 180) lng -= 360;
+    return { lat, lng };
+  }
+
+  function countryAt(lng: number, lat: number): string | null {
+    if (!countryRings) return null;
+    for (const [name, polys] of Object.entries(countryRings)) {
+      for (const poly of polys) {
+        if (poly[0] && pointInRing(lng, lat, poly[0])) return name;
+      }
+    }
+    return null;
+  }
+
+  function findCountryName(memory: Memory): string | null {
+    if (!countryRings) return null;
+    const english = COUNTRY_EN[memory.country.trim()];
+    if (english && countryRings[english]) return english;
+    if (countryRings[memory.country.trim()]) return memory.country.trim();
+    for (const [name, polys] of Object.entries(countryRings)) {
+      for (const poly of polys) {
+        if (poly[0] && pointInRing(memory.lng, memory.lat, poly[0])) return name;
+      }
+    }
+    return null;
+  }
+
+  function showOutlineForCountryName(name: string | null) {
+    const key = name ? 'country:' + name : null;
+    if (outlineCountryFor === key && outlineLines.length > 0) {
+      outlineTarget = name ? 1 : 0;
+      return;
+    }
+    outlineCountryFor = key;
+    clearOutline();
+    if (!name || !countryRings || !countryRings[name]) {
+      outlineTarget = 0;
+      return;
+    }
+    const width = host.clientWidth || window.innerWidth;
+    const height = host.clientHeight || window.innerHeight;
+    countryRings[name].forEach((poly) => {
+      poly.forEach((ring) => {
+        if (ring.length < 3) return;
+        const positions: number[] = [];
+        ring.forEach(([lng, lat]) => {
+          const v = latLngToVector3(lat, lng, EARTH_RADIUS * 1.004);
+          positions.push(v.x, v.y, v.z);
+        });
+        const first = latLngToVector3(ring[0][1], ring[0][0], EARTH_RADIUS * 1.004);
+        positions.push(first.x, first.y, first.z);
+        const make = (linewidth: number, opacity: number, color: string, order: number) => {
+          const geometry = new LineGeometry();
+          geometry.setPositions(positions);
+          const material = new LineMaterial({
+            color: new THREE.Color(color).getHex(),
+            transparent: true,
+            opacity,
+            linewidth,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          });
+          material.resolution.set(width, height);
+          const line = new Line2(geometry, material);
+          line.frustumCulled = false;
+          line.renderOrder = order;
+          line.userData.baseOpacity = opacity;
+          outlineRoot.add(line);
+          outlineLines.push(line);
+        };
+        make(5.5, 0.16, '#e8c582', 5);
+        make(1.6, 0.95, '#ffe7b0', 6);
+      });
+    });
+    outlineTarget = 1;
+  }
+
+  /** Point on the globe under the centre of the screen (accounts for the view offset). */
+  function screenCenterHit(): THREE.Vector3 | null {
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+    const sphere = new THREE.Sphere(globe.position.clone(), EARTH_RADIUS);
+    const hit = new THREE.Vector3();
+    const result = raycaster.ray.intersectSphere(sphere, hit);
+    return result ? hit : null;
+  }
+
+  function filamentToPoint(target: THREE.Vector3) {
+    const t = target.clone().normalize();
+    const side = new THREE.Vector3(0, 1, 0).cross(t);
+    if (side.lengthSq() < 1e-5) side.set(1, 0, 0);
+    const from = t.clone().add(side.normalize().multiplyScalar(1.3)).add(new THREE.Vector3(0, 0.45, 0)).normalize();
+    clearFilaments();
+    launchFilament({ curve: surfaceArc(from, t, 0.22), targetId: null, duration: 1.3, hold: 6.5 });
+  }
+
+  function focusCenterCountry(): string | null {
+    if (revealPending || cityId) return centerCountry;
+    const hit = screenCenterHit();
+    if (!hit) return null;
+    const local = hit.clone().sub(globe.position).applyQuaternion(globe.quaternion.clone().invert()).normalize();
+    const { lat, lng } = vectorToLatLng(local);
+    let country = countryAt(lng, lat);
+    let memory: Memory | null = null;
+    if (country) {
+      const inCountry = memories.filter((m) => findCountryName(m) === country);
+      if (inCountry.length > 0) {
+        memory = inCountry.reduce((best, m) => {
+          const d = latLngToVector3(m.lat, m.lng, 1).distanceTo(local);
+          const bd = latLngToVector3(best.lat, best.lng, 1).distanceTo(local);
+          return d < bd ? m : best;
+        }, inCountry[0]);
+      }
+    } else {
+      // over ocean: snap to the nearest memory if reasonably close
+      const facing = markers
+        .map((marker) => ({ marker, d: marker.local.clone().normalize().distanceTo(local) }))
+        .sort((a, b) => a.d - b.d)[0];
+      if (facing && facing.d < 0.35) {
+        memory = memories.find((m) => m.id === facing.marker.id) ?? null;
+        if (memory) country = findCountryName(memory);
+      }
+    }
+    centerCountry = country;
+    countryFocusMemory = memory ? memory.id : null;
+    if (memory) {
+      if (focusId !== memory.id) {
+        focusId = memory.id;
+        options.onFocusChange?.(memory.id);
+      }
+      highlightedId = memory.id;
+    } else {
+      highlightedId = null;
+    }
+    showOutlineForCountryName(country);
+    if (country) {
+      lastFocusFilamentAt = performance.now();
+      if (memory) filamentToCity(null, memory.id);
+      else filamentToPoint(local);
+    }
+    options.onCountryFocus?.(country);
+    lastInteract = performance.now();
+    return country;
+  }
+
+  function clearCenterCountry() {
+    if (centerCountry) options.onCountryFocus?.(null);
+    centerCountry = null;
+    countryFocusMemory = null;
+  }
+
   function rotateInternal(dx: number, dy: number) {
     const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), dx);
     const pitch = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), dy);
@@ -1636,6 +1816,13 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         flyTarget = null;
         resolveFlight();
       }
+    } else if (!dragging && (inertiaYaw !== 0 || inertiaPitch !== 0) && performance.now() - lastGestureRotateAt > 60) {
+      rotateInternal(inertiaYaw, inertiaPitch);
+      const decay = Math.exp(-dt * 3.4);
+      inertiaYaw *= decay;
+      inertiaPitch *= decay;
+      if (Math.abs(inertiaYaw) < 0.0004) inertiaYaw = 0;
+      if (Math.abs(inertiaPitch) < 0.0004) inertiaPitch = 0;
     } else if (!dragging && !revealPending && performance.now() - lastInteract > 4200) {
       const idle = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.035);
       globe.quaternion.premultiply(idle);
@@ -1774,7 +1961,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       if (markers.length > 0 && revealed === markers.length && filaments.length === 0) finishReveal();
     }
     // focus tracking while rotating (overview only)
-    if (!revealPending && focusEnabled && !cityId) {
+    if (!revealPending && focusEnabled && !cityId && !centerCountry) {
       const candidate = computeFocus();
       if (candidate !== focusCandidate) {
         focusCandidate = candidate;
@@ -1847,9 +2034,20 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       void east;
       void north;
       const aspectView = camera.aspect > 0 ? camera.aspect : 1;
-      const spread = aspectView < 1 ? 0.15 : 0.2;
+      const count = photoFrames.length;
+      const baseSize = aspectView < 1 ? 0.15 : 0.17;
+      // visible half-width of the view at the city's depth (world units)
+      const cityWorld = globe.localToWorld(normal.clone().multiplyScalar(1.2));
+      const depth = Math.max(0.2, camera.position.distanceTo(cityWorld));
+      const halfViewW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth * aspectView;
+      let spread = aspectView < 1 ? 0.15 : 0.2;
+      if (count > 1) {
+        const frameHalfW = baseSize * 1.14 * 0.8;
+        const usable = Math.max(0.05, halfViewW * 0.94 - frameHalfW);
+        spread = Math.min(spread, (usable * 2) / (count - 1));
+      }
       photoFrames.forEach((frame, index) => {
-        const offset = index - photoIndex;
+        const offset = index - (count - 1) / 2;
         const selected = index === photoIndex;
         const lift = 0.2 + (1 - photoReveal) * -0.08;
         const bob = Math.sin(time * 1.3 + index * 1.7) * 0.008;
@@ -1862,7 +2060,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         // billboard toward camera (in globe local space)
         frame.group.updateWorldMatrix(true, false);
         frame.holder.lookAt(camera.position);
-        const size = (aspectView < 1 ? 0.15 : 0.17) * (selected ? 1.14 : 0.94) * (0.6 + 0.4 * photoReveal);
+        const size = baseSize * (selected ? 1.14 : 0.94) * (0.6 + 0.4 * photoReveal);
         frame.holder.scale.setScalar(size);
         const appear = THREE.MathUtils.clamp(photoReveal * 1.2 - index * 0.08, 0, 1);
         (frame.image.material as THREE.MeshBasicMaterial).opacity = frame.loaded ? appear : appear * 0.4;
@@ -1875,6 +2073,43 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         frame.image.renderOrder = selected ? 13 : 12;
         frame.border.renderOrder = selected ? 13 : 12;
       });
+    }
+    // keep every floating photo inside the viewport horizontally (city may sit off-centre on screen)
+    if (photoFrames.length > 0 && photoReveal > 0.05) {
+      globe.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      photoFrames.forEach((frame) => {
+        const box = new THREE.Box3().setFromObject(frame.border);
+        for (const x of [box.min.x, box.max.x]) {
+          for (const y of [box.min.y, box.max.y]) {
+            for (const z of [box.min.z, box.max.z]) {
+              const sx = (new THREE.Vector3(x, y, z).project(camera).x * 0.5 + 0.5) * width;
+              minX = Math.min(minX, sx);
+              maxX = Math.max(maxX, sx);
+            }
+          }
+        }
+      });
+      const margin = 12;
+      let shiftPx = 0;
+      if (minX < margin) shiftPx = margin - minX;
+      else if (maxX > width - margin) shiftPx = width - margin - maxX;
+      const target = photoScreenShiftPx + shiftPx;
+      photoScreenShiftPx += (target - photoScreenShiftPx) * (1 - Math.exp(-dt * 6));
+      if (Math.abs(photoScreenShiftPx) > 0.5) {
+        const centre = new THREE.Box3().setFromObject(photoFrames[0].border).getCenter(new THREE.Vector3());
+        const depth = Math.max(0.2, camera.position.distanceTo(centre));
+        const worldPerPx = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth * camera.aspect) / Math.max(1, width);
+        const camRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const localShift = camRightWorld
+          .applyQuaternion(globe.getWorldQuaternion(new THREE.Quaternion()).invert())
+          .multiplyScalar(photoScreenShiftPx * worldPerPx);
+        photoFrames.forEach((frame) => frame.group.position.add(localShift));
+      }
+    } else if (photoFrames.length === 0) {
+      photoScreenShiftPx = 0;
     }
     photoRoot.visible = photoFrames.length > 0;
 
@@ -1926,6 +2161,62 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       flyTarget = null;
       resolveFlight();
       rotateInternal(dx, dy);
+    },
+    gestureRotate(dx, dy) {
+      flyTarget = null;
+      resolveFlight();
+      // rotating means the user is choosing again: release the locked centre-country highlight
+      if (Math.hypot(dx, dy) > 0.004) clearCenterCountry();
+      rotateInternal(dx, dy);
+      inertiaYaw = dx * 0.35;
+      inertiaPitch = dy * 0.35;
+      lastGestureRotateAt = performance.now();
+    },
+    pauseAutoRotate() {
+      lastInteract = performance.now();
+    },
+    focusCenterCountry() {
+      return focusCenterCountry();
+    },
+    getCenterCountry() {
+      return centerCountry;
+    },
+    getCountryTargetMemoryId() {
+      return countryFocusMemory ?? focusId ?? computeFocus();
+    },
+    getQuaternion() {
+      const q = globe.quaternion;
+      return [q.x, q.y, q.z, q.w];
+    },
+    getRadius() {
+      return radius;
+    },
+    getPhotoScreenBounds() {
+      const width = host.clientWidth || window.innerWidth;
+      const height = host.clientHeight || window.innerHeight;
+      globe.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+      return photoFrames.map((frame, index) => {
+        const box = new THREE.Box3().setFromObject(frame.border);
+        let left = Infinity;
+        let right = -Infinity;
+        let top = Infinity;
+        let bottom = -Infinity;
+        for (const x of [box.min.x, box.max.x]) {
+          for (const y of [box.min.y, box.max.y]) {
+            for (const z of [box.min.z, box.max.z]) {
+              const p = new THREE.Vector3(x, y, z).project(camera);
+              const sx = (p.x * 0.5 + 0.5) * width;
+              const sy = (-p.y * 0.5 + 0.5) * height;
+              left = Math.min(left, sx);
+              right = Math.max(right, sx);
+              top = Math.min(top, sy);
+              bottom = Math.max(bottom, sy);
+            }
+          }
+        }
+        return { index, left, right, top, bottom };
+      });
     },
     zoomBy(delta) {
       handleZoomDelta(delta * 600);
@@ -2012,6 +2303,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     },
     enterCity(id) {
       if (revealPending) finishReveal();
+      centerCountry = null;
+      countryFocusMemory = null;
       return enterCityMode(id);
     },
     exitCity() {

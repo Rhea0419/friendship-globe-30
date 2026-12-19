@@ -1,72 +1,59 @@
 import { useEffect, useRef, useState } from 'react';
 import { publicUrl } from '../lib/publicUrl';
-import { classifyGesture, type GestureName } from './classify';
+import { GestureEngine, type GestureEngineEvents, type GestureFeedback } from './gestureEngine';
+import type { HandShape, Landmark } from './gestureClassifier';
 
-export type HandPose = 'none' | 'move' | 'spread' | 'pinch' | 'fist';
+export type HandPose = HandShape;
 
-type HandTrackingOptions = {
+type HandTrackingOptions = Omit<GestureEngineEvents, 'onFeedback'> & {
   enabled: boolean;
   video: HTMLVideoElement | null;
-  /** Smoothed palm movement since last frame, in normalized units (mirrored x). */
-  onMove: (dx: number, dy: number) => void;
-  /** Fired once when a spread / open palm is held steady. */
-  onSpread: () => void;
-  /** Fired once when a pinch is held for the dwell time. */
-  onPinch: () => void;
-  /** Fired once when a closed fist is held for the dwell time. */
-  onFist: () => void;
-  onPose?: (pose: HandPose) => void;
 };
 
 type HandLandmarkerLike = {
   detectForVideo: (video: HTMLVideoElement, timestamp: number) => {
-    landmarks: Array<Array<{ x: number; y: number; z: number }>>;
+    landmarks: Array<Array<Landmark>>;
   };
   close: () => void;
 };
 
-const DWELL_MS = 250;
-const SPREAD_DWELL_MS = 450;
-const DEADZONE = 0.0035;
-const EMA_ALPHA = 0.32;
+declare global {
+  interface Window {
+    /** Test hook: lets automated tests feed synthetic landmark frames through the real engine. */
+    __gestureFeed?: (landmarks: Landmark[] | null, now?: number) => void;
+    __gestureVideoState?: () => { readyState: number; videoWidth: number; paused: boolean; currentTime: number; delegate: string };
+  }
+}
 
 export function useHandTracking(options: HandTrackingOptions) {
-  const [gesture, setGesture] = useState<HandPose>('none');
+  const [gesture, setGesture] = useState<HandShape>('none');
+  const [feedback, setFeedback] = useState<GestureFeedback | null>(null);
   const [status, setStatus] = useState('手势交互未开启');
   const [error, setError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
   useEffect(() => {
     if (!options.enabled) {
       setGesture('none');
+      setFeedback(null);
       setStatus('手势交互未开启');
       setError(null);
+      setReady(false);
       return;
     }
 
     let cancelled = false;
     let stream: MediaStream | null = null;
     let landmarker: HandLandmarkerLike | null = null;
+    let delegateUsed = '';
     let frame = 0;
     let lastVideoTime = -1;
-
-    // smoothing state
-    let sx = 0;
-    let sy = 0;
-    let hasPalm = false;
-
-    // pose state machine
-    let candidate: GestureName = 'none';
-    let candidateSince = 0;
-    let stablePose: GestureName = 'none';
-    let pinchArmed = true;
-    let fistArmed = true;
-    let spreadArmed = true;
-    let pinchStart = 0;
-    let fistStart = 0;
-    let spreadStart = 0;
-    let lastPoseSent: HandPose = 'none';
+    let lastFrameAt = performance.now();
+    let watchdog = 0;
+    let lastFeedbackKey = '';
+    let testFeedActive = false;
 
     const video = options.video;
     if (!video) {
@@ -74,8 +61,40 @@ export function useHandTracking(options: HandTrackingOptions) {
       return;
     }
 
+    const engine = new GestureEngine({
+      getMode: () => optionsRef.current.getMode(),
+      onRotate: (dx, dy) => optionsRef.current.onRotate(dx, dy),
+      onStill: () => optionsRef.current.onStill(),
+      onSpread: () => optionsRef.current.onSpread(),
+      onPhotoStep: (d) => optionsRef.current.onPhotoStep(d),
+      onPinchRelease: () => optionsRef.current.onPinchRelease(),
+      onPinchBack: () => optionsRef.current.onPinchBack(),
+      onFist: () => optionsRef.current.onFist(),
+      onFeedback: (fb) => {
+        const key = fb.label;
+        if (key !== lastFeedbackKey) {
+          lastFeedbackKey = key;
+          setFeedback(fb);
+          setGesture(fb.handVisible ? fb.shape : 'none');
+        }
+      },
+    });
+
+    // Test hook (used by automated landmark tests; harmless in production).
+    window.__gestureFeed = (landmarks, now) => {
+      testFeedActive = true;
+      engine.process(landmarks, now ?? performance.now());
+    };
+    window.__gestureVideoState = () => ({
+      readyState: video.readyState,
+      videoWidth: video.videoWidth,
+      paused: video.paused,
+      currentTime: video.currentTime,
+      delegate: delegateUsed,
+    });
+
     async function start() {
-      setStatus('正在请求摄像头…');
+      setStatus('手势识别启动中…');
       setError(null);
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -89,10 +108,25 @@ export function useHandTracking(options: HandTrackingOptions) {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
+        video.setAttribute('playsinline', 'true');
+        video.setAttribute('webkit-playsinline', 'true');
+        video.muted = true;
         video.srcObject = stream;
-        await video.play();
+        try {
+          await video.play();
+        } catch {
+          // Some mobile browsers reject the first play(); retry shortly.
+          await new Promise((resolve) => window.setTimeout(resolve, 250));
+          await video.play().catch(() => undefined);
+        }
+        // Wait until frames are actually decodable.
+        const waitStart = performance.now();
+        while (!cancelled && (video.readyState < 2 || video.videoWidth === 0) && performance.now() - waitStart < 6000) {
+          if (video.paused) await video.play().catch(() => undefined);
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+        }
 
-        setStatus('正在加载手势模型…');
+        setStatus('手势识别启动中…');
         const vision = await import('@mediapipe/tasks-vision');
         const fileset = await vision.FilesetResolver.forVisionTasks(publicUrl('mediapipe/wasm'));
         const create = async (delegate: 'GPU' | 'CPU') =>
@@ -103,135 +137,94 @@ export function useHandTracking(options: HandTrackingOptions) {
             },
             runningMode: 'VIDEO',
             numHands: 1,
-            minHandDetectionConfidence: 0.6,
-            minHandPresenceConfidence: 0.6,
-            minTrackingConfidence: 0.6,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
           });
 
         try {
           landmarker = await create('GPU');
+          delegateUsed = 'GPU';
         } catch {
           landmarker = await create('CPU');
+          delegateUsed = 'CPU';
         }
         if (cancelled) {
           landmarker.close();
           return;
         }
-        setStatus('手势模式 · 画面仅在本地处理');
+        setReady(true);
+        setStatus('已开启手势 · 请将手举到镜头前');
+
+        // If the first GPU inference throws (some mobile GPUs), fall back to CPU.
+        let gpuFailures = 0;
+        const detect = (timestamp: number) => {
+          if (!landmarker || !video) return null;
+          try {
+            return landmarker.detectForVideo(video, timestamp);
+          } catch (caught) {
+            if (delegateUsed === 'GPU') {
+              gpuFailures += 1;
+              if (gpuFailures >= 2) {
+                const old = landmarker;
+                delegateUsed = 'CPU-switching';
+                create('CPU')
+                  .then((cpu) => {
+                    if (cancelled) {
+                      cpu.close();
+                      return;
+                    }
+                    landmarker = cpu;
+                    delegateUsed = 'CPU';
+                    old.close();
+                  })
+                  .catch(() => {
+                    delegateUsed = 'GPU';
+                  });
+              }
+              return null;
+            }
+            throw caught;
+          }
+        };
+
+        // Watchdog: mobile browsers may pause a hidden/offscreen video. Keep it playing.
+        watchdog = window.setInterval(() => {
+          if (cancelled || !video) return;
+          if (video.paused || performance.now() - lastFrameAt > 1500) {
+            void video.play().catch(() => undefined);
+          }
+        }, 1000);
+
+        let lastTimestamp = 0;
+        const loop = () => {
+          if (cancelled || !video) return;
+          frame = window.requestAnimationFrame(loop);
+          if (video.readyState < 2 || video.videoWidth === 0) return;
+          if (video.currentTime === lastVideoTime) return;
+          lastVideoTime = video.currentTime;
+          lastFrameAt = performance.now();
+          let timestamp = performance.now();
+          if (timestamp <= lastTimestamp) timestamp = lastTimestamp + 1;
+          lastTimestamp = timestamp;
+          const result = detect(timestamp);
+          if (!result) return;
+          if (testFeedActive) return;
+          const landmarks = result.landmarks[0] ?? null;
+          engine.process(landmarks, performance.now());
+        };
+        frame = window.requestAnimationFrame(loop);
       } catch (caught) {
         const name = caught instanceof DOMException ? caught.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          setError('相机权限被拒绝，仍可用触控或鼠标浏览。');
+          setError('相机权限被拒绝，请在浏览器设置中允许摄像头；仍可用触控或鼠标浏览。');
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
           setError('没有检测到摄像头，仍可用触控或鼠标浏览。');
         } else {
           setError('暂时无法开启手势，仍可用触控或鼠标浏览。');
         }
         setStatus('手势交互不可用');
-        return;
       }
-
-      const sendPose = (pose: HandPose) => {
-        if (pose !== lastPoseSent) {
-          lastPoseSent = pose;
-          setGesture(pose);
-          optionsRef.current.onPose?.(pose);
-        }
-      };
-
-      const loop = () => {
-        if (cancelled || !landmarker || !video) return;
-        frame = window.requestAnimationFrame(loop);
-        if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
-        lastVideoTime = video.currentTime;
-        const result = landmarker.detectForVideo(video, performance.now());
-        const landmarks = result.landmarks[0];
-        const now = performance.now();
-        if (!landmarks) {
-          hasPalm = false;
-          stablePose = 'none';
-          candidate = 'none';
-          pinchArmed = true;
-          fistArmed = true;
-          spreadArmed = true;
-          sendPose('none');
-          return;
-        }
-
-        const raw = classifyGesture(landmarks);
-        if (raw !== candidate) {
-          candidate = raw;
-          candidateSince = now;
-        }
-        // small hysteresis: require ~80ms of consistent classification
-        if (now - candidateSince > 80) stablePose = candidate;
-
-        // EMA smoothing of palm center (landmark 9), mirrored
-        const palm = landmarks[9];
-        const mx = 1 - palm.x;
-        const my = palm.y;
-        if (!hasPalm) {
-          sx = mx;
-          sy = my;
-          hasPalm = true;
-        }
-        const px = sx;
-        const py = sy;
-        sx += (mx - sx) * EMA_ALPHA;
-        sy += (my - sy) * EMA_ALPHA;
-        let dx = sx - px;
-        let dy = sy - py;
-        if (Math.abs(dx) < DEADZONE) dx = 0;
-        if (Math.abs(dy) < DEADZONE) dy = 0;
-
-        if (stablePose === 'pinch') {
-          if (pinchStart === 0) pinchStart = now;
-          fistStart = 0;
-          spreadStart = 0;
-          sendPose('pinch');
-          if (pinchArmed && now - pinchStart >= DWELL_MS) {
-            pinchArmed = false;
-            optionsRef.current.onPinch();
-          }
-          return;
-        }
-        pinchStart = 0;
-        pinchArmed = true;
-
-        if (stablePose === 'fist') {
-          if (fistStart === 0) fistStart = now;
-          spreadStart = 0;
-          sendPose('fist');
-          if (fistArmed && now - fistStart >= DWELL_MS) {
-            fistArmed = false;
-            optionsRef.current.onFist();
-          }
-          return;
-        }
-        fistStart = 0;
-        fistArmed = true;
-
-        if (stablePose === 'open') {
-          if (spreadStart === 0) spreadStart = now;
-          sendPose('spread');
-          if (spreadArmed && now - spreadStart >= SPREAD_DWELL_MS) {
-            spreadArmed = false;
-            optionsRef.current.onSpread();
-          }
-          // allow gentle rotation while spreading
-          if (dx !== 0 || dy !== 0) optionsRef.current.onMove(dx * 2.2, dy * 1.8);
-          return;
-        }
-        spreadStart = 0;
-        spreadArmed = true;
-
-        sendPose('move');
-        if (dx !== 0 || dy !== 0) {
-          optionsRef.current.onMove(dx * 3.6, dy * 2.8);
-        }
-      };
-
-      frame = window.requestAnimationFrame(loop);
     }
 
     void start();
@@ -239,11 +232,14 @@ export function useHandTracking(options: HandTrackingOptions) {
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
+      window.clearInterval(watchdog);
       landmarker?.close();
       stream?.getTracks().forEach((track) => track.stop());
       if (video) video.srcObject = null;
+      delete window.__gestureFeed;
+      delete window.__gestureVideoState;
     };
   }, [options.enabled, options.video]);
 
-  return { gesture, status, error };
+  return { gesture, feedback, status, error, ready };
 }

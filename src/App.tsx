@@ -13,6 +13,7 @@ import { OpeningLetter, type LetterPhase } from './components/OpeningLetter';
 import { ManagePanel, type NewMemoryInput } from './components/ManagePanel';
 import { createGlobe, type GlobeHandle } from './globe/createGlobe';
 import { useHandTracking } from './gestures/useHandTracking';
+import { COUNTRY_ZH } from './gestures/countryNames';
 import {
   deleteCustomMemory,
   loadCustomAudio,
@@ -62,11 +63,10 @@ export default function App() {
   const [hintVisible, setHintVisible] = useState(true);
   const [letterPhase, setLetterPhase] = useState<LetterPhase>('closed');
   const [cityId, setCityId] = useState<string | null>(null);
-  const [focusId, setFocusId] = useState<string | null>(null);
+  const [, setFocusId] = useState<string | null>(null);
   const [lightboxSlide, setLightboxSlide] = useState(0);
   const cityIdRef = useRef<string | null>(null);
   const lightboxIdRef = useRef<string | null>(null);
-  const gestureSwipe = useRef(0);
   cityIdRef.current = cityId;
   lightboxIdRef.current = lightboxId;
   const letterPhaseRef = useRef<LetterPhase>('closed');
@@ -240,73 +240,97 @@ export default function App() {
     setTouring(false);
   }
 
+  const [countryFocus, setCountryFocus] = useState<string | null>(null);
+  const countryFocusRef = useRef<string | null>(null);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [photoIdx, setPhotoIdx] = useState(0);
+
+  const modeOf = (): 'overview' | 'city' | 'fullscreen' =>
+    lightboxIdRef.current ? 'fullscreen' : cityIdRef.current ? 'city' : 'overview';
+
+  function gestureEnterCity() {
+    const globe = globeRef.current;
+    if (!globe) return;
+    const id = globe.getCountryTargetMemoryId() ?? globe.getFocusId();
+    if (id) enterCity(id);
+  }
+
+  function gestureBackToGlobe() {
+    stopTour();
+    setLightboxId(null);
+    if (cityIdRef.current) exitCity();
+    else void globeRef.current?.resetView();
+  }
+
   const tracking = useHandTracking({
     enabled: gestureOn,
     video: videoNode,
-    onMove: (dx, dy) => {
+    getMode: modeOf,
+    onRotate: (dx, dy) => {
       if (tourAlive.current) stopTour();
-      if (lightboxIdRef.current) {
-        // Photo enlarged: gentle swipe left/right steps through this city's photos.
-        gestureSwipe.current += dx;
-        if (Math.abs(gestureSwipe.current) > 0.16) {
-          const direction = gestureSwipe.current > 0 ? 1 : -1;
-          gestureSwipe.current = 0;
-          setLightboxSlide((current) => {
-            const memory = memoriesRef.current.find((item) => item.id === lightboxIdRef.current);
-            const count = memory?.media.length ?? 0;
-            if (count === 0) return current;
-            return (current + direction + count) % count;
-          });
-        }
-        return;
-      }
-      if (cityIdRef.current) {
-        // City mode: gentle horizontal move switches the highlighted floating photo, one at a time.
-        gestureSwipe.current += dx;
-        if (Math.abs(gestureSwipe.current) > 0.14) {
-          const direction = gestureSwipe.current > 0 ? 1 : -1;
-          gestureSwipe.current = 0;
-          globeRef.current?.stepPhoto(direction);
-        }
-        return;
-      }
-      gestureSwipe.current = 0;
-      globeRef.current?.rotateBy(dx, dy);
+      if (modeOf() !== 'overview') return;
+      // dx > 0: her real hand moved right -> surface follows to the right.
+      // dy > 0: hand moved down (image y grows downward) -> surface follows downward.
+      globeRef.current?.gestureRotate(dx, dy);
+    },
+    onStill: () => {
+      if (modeOf() !== 'overview') return;
+      const country = globeRef.current?.focusCenterCountry() ?? null;
+      countryFocusRef.current = country;
+      setCountryFocus(country);
     },
     onSpread: () => {
       if (tourAlive.current) stopTour();
-      if (lightboxIdRef.current) return;
-      if (!cityIdRef.current) {
-        const id = globeRef.current?.getFocusId();
-        if (id) enterCity(id);
-      }
+      if (modeOf() !== 'overview') return;
+      gestureEnterCity();
     },
-    onPinch: () => {
-      if (lightboxIdRef.current) return;
+    onPhotoStep: (direction) => {
+      if (modeOf() !== 'city') return;
+      globeRef.current?.stepPhoto(direction);
+      setPhotoIdx(globeRef.current?.getPhotoIndex() ?? 0);
+    },
+    onPinchRelease: () => {
+      if (modeOf() !== 'city') return;
       const city = cityIdRef.current;
-      if (city) {
-        const index = globeRef.current?.getPhotoIndex() ?? 0;
-        setLightboxSlide(index);
-        setLightboxId(city);
-        return;
-      }
-      const id = globeRef.current?.getFocusId();
-      if (id) enterCity(id);
+      if (!city) return;
+      const index = globeRef.current?.getPhotoIndex() ?? 0;
+      setLightboxSlide(index);
+      setLightboxId(city);
+    },
+    onPinchBack: () => {
+      if (lightboxIdRef.current) setLightboxId(null);
     },
     onFist: () => {
-      stopTour();
-      gestureSwipe.current = 0;
-      if (lightboxIdRef.current) {
-        closeMemory();
-        return;
-      }
-      if (cityIdRef.current) {
-        exitCity();
-        return;
-      }
-      void globeRef.current?.resetView();
+      gestureBackToGlobe();
     },
   });
+
+  // Pause idle auto-rotation whenever a hand is visible.
+  useEffect(() => {
+    if (!gestureOn) return;
+    if (tracking.feedback?.handVisible) globeRef.current?.pauseAutoRotate();
+  }, [gestureOn, tracking.feedback]);
+
+  useEffect(() => {
+    if (!gestureOn) globeRef.current?.setFocusEnabled(true);
+  }, [gestureOn]);
+
+  // Debug/test handle for automated landmark tests.
+  useEffect(() => {
+    (window as unknown as { __app?: unknown }).__app = {
+      globe: () => globeRef.current,
+      state: () => ({
+        cityId: cityIdRef.current,
+        lightboxId: lightboxIdRef.current,
+        mode: modeOf(),
+        country: globeRef.current?.getCenterCountry() ?? null,
+        photoIndex: globeRef.current?.getPhotoIndex() ?? 0,
+        photoCount: globeRef.current?.getPhotoCount() ?? 0,
+        letterPhase: letterPhaseRef.current,
+      }),
+      setGestureOn: (on: boolean) => setGestureOn(on),
+    };
+  }, []);
 
   async function openLetter() {
     if (letterPhaseRef.current !== 'closed') return;
@@ -361,21 +385,42 @@ export default function App() {
     if (lightboxId === memory.id) setLightboxId(null);
   }
 
+  function countryLabel(name: string | null) {
+    if (!name) return '';
+    return COUNTRY_ZH[name] ?? name;
+  }
+
   function gestureStatusText() {
-    const cityName = (id: string | null) => memories.find((memory) => memory.id === id)?.city ?? '';
-    if (tracking.status.startsWith('正在')) return tracking.status;
+    if (tracking.error) return tracking.error;
+    if (!tracking.ready) return '手势识别启动中…';
+    const fb = tracking.feedback;
+    if (!fb || !fb.handVisible) return '未检测到手部，请将手举到镜头前';
     if (lightboxId) {
-      if (tracking.gesture === 'fist') return '握拳 · 返回城市';
-      return '照片已放大 · 左右轻扫切换 · 握拳返回';
+      if (fb.shape === 'fist') return '握拳 · 返回地球全景';
+      if (fb.shape === 'three_pinch') return '三指捏合 · 返回选图';
+      return '全屏预览 · 三指捏合返回';
     }
     if (cityId) {
-      if (tracking.gesture === 'pinch') return '捏合放大照片';
-      if (tracking.gesture === 'fist') return '握拳 · 返回全球';
-      return '手势模式 · ' + cityName(cityId) + ' · 左右轻移选照片 · 捏合放大';
+      if (fb.shape === 'fist') return '握拳 · 返回地球全景';
+      if (fb.shape === 'three_pinch') return '三指捏合中…松开放大';
+      const count = globeRef.current?.getPhotoCount() ?? 0;
+      const idx = (globeRef.current?.getPhotoIndex() ?? photoIdx) + 1;
+      if (fb.shape === 'one_finger') return '单指左右滑 · 切换照片 (' + idx + '/' + Math.max(count, 1) + ')';
+      return '城市地图 · ' + (memories.find((m) => m.id === cityId)?.city ?? '') + ' · 单指左右滑切换照片';
     }
-    if (tracking.gesture === 'none') return '手势模式 · 等待手掌';
-    if (tracking.gesture === 'spread') return '张开手掌 · 放大到' + (focusId ? cityName(focusId) : '城市');
-    return '手势模式' + (focusId ? ' · 聚焦' + cityName(focusId) : ' · 移动手掌转动地球');
+    if (fb.shape === 'five_spread') return '五指张开 · 进入城市地图';
+    if (fb.shape === 'fist') return '握拳 · 返回地球全景';
+    if (fb.shape === 'fingers_together' && fb.still) {
+      return countryFocus ? '聚焦 · ' + countryLabel(countryFocus) : '手停 · 聚焦屏幕中心国家';
+    }
+    if (fb.shape === 'fingers_together') return '并拢滑移 · 旋转地球';
+    return fb.label;
+  }
+
+  function gestureHintText() {
+    if (lightboxId) return '三指捏合返回选图 · 握拳回地球';
+    if (cityId) return '单指左右滑切图 · 三指捏合松开放大 · 握拳回地球';
+    return '并拢划动转地球 · 手停选国家 · 五指张开放大';
   }
 
   return (
@@ -458,11 +503,33 @@ export default function App() {
         ))}
       </nav>
 
-      <video ref={bindVideo} className="gesture-video-hidden" playsInline muted autoPlay aria-hidden="true" />
+      <video ref={bindVideo} className="gesture-video-hidden" playsInline muted autoPlay preload="auto" aria-hidden="true" tabIndex={-1} />
       {gestureOn && letterPhase === 'done' && (
-        <div className="gesture-pill" role="status">
-          <span className="gesture-dot" aria-hidden="true" />
-          <span>{tracking.error ?? gestureStatusText()}</span>
+        <div className={'gesture-hud' + (tracking.error ? ' has-error' : '')}>
+          <div className="gesture-pill" role="status">
+            <span className={'gesture-dot' + (tracking.feedback?.handVisible ? ' is-live' : '')} aria-hidden="true" />
+            <span>{gestureStatusText()}</span>
+            <button
+              type="button"
+              className="gesture-help"
+              aria-label="手势说明"
+              aria-expanded={legendOpen}
+              onClick={() => setLegendOpen((v) => !v)}
+            >
+              ?
+            </button>
+          </div>
+          <p className="gesture-next-hint">{gestureHintText()}</p>
+          {legendOpen && (
+            <ul className="gesture-legend">
+              <li><b>手指并拢</b> 上下左右划 · 旋转地球</li>
+              <li><b>手停不动</b> 聚焦并高亮屏幕中心的国家</li>
+              <li><b>五指张开</b> 放大到当前国家的城市地图</li>
+              <li><b>伸一根手指</b> 左右滑动切换照片</li>
+              <li><b>三指捏合再放开</b> 放大照片 · 全屏时再捏合返回</li>
+              <li><b>握拳</b> 回到地球全景</li>
+            </ul>
+          )}
         </div>
       )}
 
