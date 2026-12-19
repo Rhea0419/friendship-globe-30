@@ -103,6 +103,10 @@ export default function App() {
         setLightboxId(memoryId);
       },
       onFocusChange: (id) => setFocusId(id),
+      onCountryFocus: (country) => {
+        countryFocusRef.current = country;
+        setCountryFocus(country);
+      },
       onCityChange: (id) => {
         setCityId(id);
       },
@@ -251,7 +255,21 @@ export default function App() {
   function gestureEnterCity() {
     const globe = globeRef.current;
     if (!globe) return;
-    const id = globe.getCountryTargetMemoryId() ?? globe.getFocusId();
+    // Prefer the country locked by the still-focus; if the lock was released, use whatever
+    // country is at the screen centre right now (recomputed), never a neighbouring memory.
+    const country = globe.getCenterCountry() ?? globe.focusCenterCountry();
+    if (country) {
+      const memoryId = globe.getCountryMemoryId(country);
+      if (memoryId) enterCity(memoryId);
+      else {
+        setSelectedId(null);
+        setHintVisible(false);
+        setLightboxId(null);
+        void globe.enterCountry(country);
+      }
+      return;
+    }
+    const id = globe.getFocusId();
     if (id) enterCity(id);
   }
 
@@ -292,7 +310,7 @@ export default function App() {
     onPinchRelease: () => {
       if (modeOf() !== 'city') return;
       const city = cityIdRef.current;
-      if (!city) return;
+      if (!city || city.startsWith('country:')) return;
       const index = globeRef.current?.getPhotoIndex() ?? 0;
       setLightboxSlide(index);
       setLightboxId(city);
@@ -313,6 +331,10 @@ export default function App() {
 
   useEffect(() => {
     if (!gestureOn) globeRef.current?.setFocusEnabled(true);
+  }, [gestureOn]);
+
+  useEffect(() => {
+    globeRef.current?.setIdleSpinSuppressed(gestureOn);
   }, [gestureOn]);
 
   // Debug/test handle for automated landmark tests.
@@ -400,6 +422,10 @@ export default function App() {
       if (fb.shape === 'three_pinch') return '三指捏合 · 返回选图';
       return '全屏预览 · 三指捏合返回';
     }
+    if (cityId && cityId.startsWith('country:')) {
+      if (fb.shape === 'fist') return '握拳 · 返回地球全景';
+      return '探索 · ' + countryLabel(cityId.slice('country:'.length)) + ' · 暂未添加照片';
+    }
     if (cityId) {
       if (fb.shape === 'fist') return '握拳 · 返回地球全景';
       if (fb.shape === 'three_pinch') return '三指捏合中…松开放大';
@@ -419,6 +445,7 @@ export default function App() {
 
   function gestureHintText() {
     if (lightboxId) return '三指捏合返回选图 · 握拳回地球';
+    if (cityId && cityId.startsWith('country:')) return '握拳回地球 · 可在相册管理中添加这里的照片';
     if (cityId) return '单指左右滑切图 · 三指捏合松开放大 · 握拳回地球';
     return '并拢划动转地球 · 手停选国家 · 五指张开放大';
   }

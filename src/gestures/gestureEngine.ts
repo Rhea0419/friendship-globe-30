@@ -32,6 +32,7 @@ export type GestureFeedback = {
 
 const SHAPE_HOLD_MS = 70;
 const STILL_MS = 350;
+const STILL_REFRESH_MS = 250;
 const STILL_SPEED = 0.07; // normalized units / second
 const SPREAD_HOLD_MS = 200;
 const FIST_HOLD_MS = 180;
@@ -61,6 +62,7 @@ export class GestureEngine {
   private speed = 0;
   private stillSince = 0;
   private stillFired = false;
+  private lastStillEmit = 0;
 
   private spreadSince = 0;
   private spreadArmed = true;
@@ -116,9 +118,10 @@ export class GestureEngine {
       if (previous !== raw) this.stillSince = now;
     }
 
-    // palm tracking point: middle MCP (9), mirrored horizontally so moving the real hand
+    // palm tracking point: wrist (0), mirrored horizontally so moving the real hand
+    // (the wrist stays put when the fingers open from together to spread, unlike MCP 9)
     // to the right yields positive dx.
-    const palm = lm[9];
+    const palm = lm[0];
     const mx = 1 - palm.x;
     const my = palm.y;
     const dt = this.lastTime ? Math.max(1, now - this.lastTime) / 1000 : 1 / 30;
@@ -216,8 +219,11 @@ export class GestureEngine {
         if (this.shape === 'fingers_together' && !still && (dx !== 0 || dy !== 0)) {
           this.events.onRotate(dx * ROTATE_GAIN_X, dy * ROTATE_GAIN_Y);
         }
-        if (still && !this.stillFired) {
+        if (still && (!this.stillFired || now - this.lastStillEmit >= STILL_REFRESH_MS)) {
           this.stillFired = true;
+          this.lastStillEmit = now;
+          // keep re-emitting while held still so the focused country (outline + pill)
+          // follows the screen centre if the globe orientation changes meanwhile
           this.events.onStill();
         }
       }

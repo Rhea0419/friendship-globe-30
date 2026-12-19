@@ -2,7 +2,11 @@
  * Pure, testable hand-pose classifier for the 6-gesture system.
  * Input: 21 MediaPipe hand landmarks (normalized image coords, y down).
  * Output: one of the discrete hand SHAPES. Motion states (still / swiping) are
- * derived separately from the palm trajectory in the tracker.
+ * derived separately from the trajectory in the tracker.
+ *
+ * Finger "extension" is measured as a continuous score in [0, 1] instead of a
+ * single boolean, so half-curled fingers and foreshortened (pointing-at-camera)
+ * index fingers are handled gracefully.
  */
 
 export type Landmark = { x: number; y: number; z?: number };
@@ -18,16 +22,18 @@ export type HandShape =
 
 export type ShapeFeatures = {
   extended: [boolean, boolean, boolean, boolean, boolean]; // thumb, index, middle, ring, pinky
+  /** continuous extension score 0 (curled) .. 1 (straight) for index, middle, ring, pinky */
+  scores: [number, number, number, number];
   extendedCount: number;
   /** mean gap between neighbouring fingertips of index..pinky, in palm-lengths */
   fingerGap: number;
-  /** mean distance thumb-tip->index-tip etc. */
   thumbSpread: number;
   pinchTri: number;
   scale: number;
 };
 
 const dist = (a: Landmark, b: Landmark) => Math.hypot(a.x - b.x, a.y - b.y);
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
 export function handFeatures(lm: Landmark[]): ShapeFeatures | null {
   if (!lm || lm.length < 21) return null;
@@ -35,15 +41,22 @@ export function handFeatures(lm: Landmark[]): ShapeFeatures | null {
   const palm = lm[9];
   const scale = Math.max(dist(wrist, palm), 1e-4);
 
-  // A finger is extended when its tip is clearly farther from the wrist than its PIP joint.
-  const ext = (tip: number, pip: number) => dist(lm[tip], wrist) > dist(lm[pip], wrist) * 1.12;
-  const index = ext(8, 6);
-  const middle = ext(12, 10);
-  const ring = ext(16, 14);
-  const pinky = ext(20, 18);
-  // Thumb: tip far from the pinky MCP (17) and from index MCP (5) relative to its own MCP.
-  const thumb =
-    dist(lm[4], lm[17]) > dist(lm[2], lm[17]) * 1.12 && dist(lm[4], lm[5]) > scale * 0.55;
+  // ratio tip-to-wrist / pip-to-wrist: ~1.35 straight, ~0.65 fully curled.
+  const ratio = (tip: number, pip: number) => dist(lm[tip], wrist) / Math.max(dist(lm[pip], wrist), 1e-4);
+  const score = (tip: number, pip: number) => clamp01((ratio(tip, pip) - 0.86) / 0.34);
+  // tip distance from its MCP relative to palm size: straight finger ~1.0+, curled ~0.2
+  const reach = (tip: number, mcp: number) => dist(lm[tip], lm[mcp]) / scale;
+
+  const sIndex = Math.max(score(8, 6), clamp01((reach(8, 5) - 0.45) / 0.5));
+  const sMiddle = Math.max(score(12, 10), clamp01((reach(12, 9) - 0.45) / 0.5));
+  const sRing = Math.max(score(16, 14), clamp01((reach(16, 13) - 0.45) / 0.5));
+  const sPinky = Math.max(score(20, 18), clamp01((reach(20, 17) - 0.45) / 0.5));
+
+  const index = sIndex >= 0.5;
+  const middle = sMiddle >= 0.5;
+  const ring = sRing >= 0.5;
+  const pinky = sPinky >= 0.5;
+  const thumb = dist(lm[4], lm[17]) > dist(lm[2], lm[17]) * 1.12 && dist(lm[4], lm[5]) > scale * 0.55;
 
   const gaps = [dist(lm[8], lm[12]), dist(lm[12], lm[16]), dist(lm[16], lm[20])];
   const fingerGap = (gaps[0] + gaps[1] + gaps[2]) / 3 / scale;
@@ -52,6 +65,7 @@ export function handFeatures(lm: Landmark[]): ShapeFeatures | null {
   const extended = [thumb, index, middle, ring, pinky] as ShapeFeatures['extended'];
   return {
     extended,
+    scores: [sIndex, sMiddle, sRing, sPinky],
     extendedCount: extended.filter(Boolean).length,
     fingerGap,
     thumbSpread,
@@ -67,29 +81,35 @@ export const THREE_PINCH_MAX = 0.42;
 export function classifyHandShape(lm: Landmark[]): HandShape {
   const f = handFeatures(lm);
   if (!f) return 'none';
-  const [, index, middle, ring, pinky] = f.extended;
-  const curledCount = [index, middle, ring, pinky].filter((e) => !e).length;
+  const [sIndex, sMiddle, sRing, sPinky] = f.scores;
+
+  // Three-finger pinch: thumb, index and middle tips meet tightly (checked before fist/point).
+  const pinch = f.pinchTri < THREE_PINCH_MAX;
 
   // Closed fist: all four fingers curled.
-  // Closed fist: all four fingers curled into the palm (tips sit on their knuckles).
-  if (curledCount === 4) return 'fist';
+  if (sIndex < 0.35 && sMiddle < 0.35 && sRing < 0.35 && sPinky < 0.35) return 'fist';
 
-  // Three-finger pinch: thumb, index and middle tips meet tightly.
-  if (f.pinchTri < THREE_PINCH_MAX && curledCount <= 2) return 'three_pinch';
+  if (pinch && sRing < 0.75) return 'three_pinch';
+  if (pinch && sIndex > 0.3) return 'three_pinch';
 
-  // One finger pointing: only index extended, middle/ring/pinky curled.
-  if (index && !middle && !ring && !pinky) return 'one_finger';
+  // One finger pointing: index clearly extended, ring + pinky curled, and the middle
+  // finger clearly curled OR significantly less extended than the index (not a V sign).
+  // The thumb may be relaxed / slightly extended: it is ignored here.
+  const indexUp = sIndex >= 0.55;
+  const ringCurled = sRing < 0.5;
+  const pinkyCurled = sPinky < 0.5;
+  const middleDown = sMiddle < 0.5 || sMiddle < sIndex - 0.3;
+  if (indexUp && ringCurled && pinkyCurled && middleDown) return 'one_finger';
 
-  const fourExtended = index && middle && ring && pinky;
+  const fourExtended = sIndex >= 0.5 && sMiddle >= 0.5 && sRing >= 0.5 && sPinky >= 0.5;
   if (fourExtended) {
     if (f.fingerGap >= SPREAD_GAP_MIN && f.thumbSpread >= 0.6) return 'five_spread';
     if (f.fingerGap < TOGETHER_GAP_MAX) return 'fingers_together';
-    // in-between: lean toward whichever side is closer
     return f.fingerGap < (TOGETHER_GAP_MAX + SPREAD_GAP_MIN) / 2 ? 'fingers_together' : 'five_spread';
   }
 
-  // Three fingers curled but not a fist and not a pinch: treat as fist-ish if ring+pinky curled and index curled
-  if (curledCount === 3) return 'fist';
+  // index curled, others partly curled -> treat as fist-ish
+  if (sIndex < 0.5 && sRing < 0.5 && sPinky < 0.5) return 'fist';
 
   return 'other';
 }
