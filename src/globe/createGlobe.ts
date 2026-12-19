@@ -8,7 +8,8 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 
 const EARTH_RADIUS = 1;
-const MIN_RADIUS = 2.05;
+const MIN_RADIUS = 1.16;
+const CITY_RADIUS = 2.05;
 const MAX_RADIUS = 10;
 
 export type GlobeHandle = {
@@ -28,12 +29,28 @@ export type GlobeHandle = {
   playReveal: () => Promise<void>;
   /** Show everything immediately (skip intro). */
   skipReveal: () => void;
+  /** Zoom into a city: fly there, glow its country outline, float its photos above it. */
+  enterCity: (id: string) => Promise<void>;
+  /** Pull back from city mode to the globe overview. */
+  exitCity: () => Promise<void>;
+  getCityId: () => string | null;
+  getFocusId: () => string | null;
+  setPhotoIndex: (index: number) => void;
+  stepPhoto: (direction: -1 | 1) => number;
+  getPhotoIndex: () => number;
+  getPhotoCount: () => number;
+  /** Zoom by a multiplicative factor (<1 zooms in). In overview, zooming in past a threshold enters the focused city. */
+  zoomScale: (factor: number) => void;
+  setFocusEnabled: (enabled: boolean) => void;
 };
 
 type GlobeOptions = {
   landPoints: Array<[number, number]>;
   onSelect: (id: string) => void;
   onInteract: () => void;
+  onPhotoTap?: (memoryId: string, index: number) => void;
+  onFocusChange?: (id: string | null) => void;
+  onCityChange?: (id: string | null) => void;
 };
 
 type Marker = {
@@ -577,6 +594,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   }
 
   let fittedRadius = 3.6;
+  let appliedViewShift = 0;
   let radius = fittedRadius;
   let targetRadius = fittedRadius;
   let flyTarget: THREE.Quaternion | null = null;
@@ -612,6 +630,615 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   let streamClock = -1;
   const TRAIL_POINTS = 28;
 
+  // ---- focus / city mode state
+  let focusEnabled = true;
+  let focusId: string | null = null;
+  let focusCandidate: string | null = null;
+  let focusCandidateSince = 0;
+  let cityId: string | null = null;
+  let photoIndex = 0;
+  let lastFocusFilamentAt = 0;
+
+  type Filament = {
+    curve: THREE.Curve<THREE.Vector3>;
+    core: Line2;
+    halo: Line2;
+    head: THREE.Sprite;
+    dust: THREE.Points;
+    dustSeeds: Float32Array;
+    positions: Float32Array;
+    start: number;
+    duration: number;
+    hold: number;
+    targetId: string | null;
+    landed: boolean;
+    revealOnLand: boolean;
+    delay: number;
+  };
+  let filaments: Filament[] = [];
+  const FILAMENT_POINTS = 48;
+  const DUST_COUNT = 26;
+  const filamentRoot = new THREE.Group();
+  globe.add(filamentRoot);
+
+  const outlineRoot = new THREE.Group();
+  globe.add(outlineRoot);
+  let outlineLines: Line2[] = [];
+  let outlineTarget = 0;
+  let outlineOpacity = 0;
+  let outlineCountryFor: string | null = null;
+  type CountryRings = Record<string, Array<Array<Array<[number, number]>>>>;
+  let countryRings: CountryRings | null = null;
+  fetch(publicUrl('geo/countries-50m-rings.json'))
+    .then((response) => (response.ok ? response.json() : Promise.reject(new Error('countries'))))
+    .then((data: CountryRings) => {
+      countryRings = data;
+      if (focusId) showOutlineFor(focusId);
+    })
+    .catch(() => undefined);
+
+  const haloRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.03, 0.036, 64),
+    new THREE.MeshBasicMaterial({
+      color: '#f6dca0',
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  haloRing.visible = false;
+  globe.add(haloRing);
+  const haloRing2 = haloRing.clone();
+  haloRing2.material = (haloRing.material as THREE.MeshBasicMaterial).clone();
+  globe.add(haloRing2);
+
+  const ripple = new THREE.Mesh(
+    new THREE.RingGeometry(0.03, 0.034, 64),
+    new THREE.MeshBasicMaterial({
+      color: '#ffe9b8',
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  ripple.visible = false;
+  globe.add(ripple);
+  let rippleClock = -1;
+
+  // floating photo frames (children of globe so they stay anchored above the city)
+  const photoRoot = new THREE.Group();
+  globe.add(photoRoot);
+  type PhotoFrame = {
+    group: THREE.Group;
+    holder: THREE.Group;
+    image: THREE.Mesh;
+    border: THREE.Mesh;
+    glow: THREE.Sprite;
+    badge: THREE.Sprite | null;
+    index: number;
+    aspect: number;
+    loaded: boolean;
+  };
+  let photoFrames: PhotoFrame[] = [];
+  let photoReveal = 0;
+  const textureLoaderPhotos = new THREE.TextureLoader();
+
+  function makeFrameGeometry(width: number, height: number, radius: number): THREE.ShapeGeometry {
+    const shape = new THREE.Shape();
+    const x = -width / 2;
+    const y = -height / 2;
+    shape.moveTo(x + radius, y);
+    shape.lineTo(x + width - radius, y);
+    shape.quadraticCurveTo(x + width, y, x + width, y + radius);
+    shape.lineTo(x + width, y + height - radius);
+    shape.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+    shape.lineTo(x + radius, y + height);
+    shape.quadraticCurveTo(x, y + height, x, y + height - radius);
+    shape.lineTo(x, y + radius);
+    shape.quadraticCurveTo(x, y, x + radius, y);
+    const geometry = new THREE.ShapeGeometry(shape, 8);
+    const pos = geometry.attributes.position;
+    const uv = geometry.attributes.uv;
+    for (let i = 0; i < pos.count; i += 1) {
+      uv.setXY(i, (pos.getX(i) - x) / width, (pos.getY(i) - y) / height);
+    }
+    return geometry;
+  }
+
+  function makePlayBadge(): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.beginPath();
+      ctx.arc(32, 32, 22, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(8, 12, 24, 0.62)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(240, 201, 125, 0.9)';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(26, 21);
+      ctx.lineTo(45, 32);
+      ctx.lineTo(26, 43);
+      ctx.closePath();
+      ctx.fillStyle = '#fff3d6';
+      ctx.fill();
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
+  }
+
+  function clearPhotos() {
+    const doomed = [...photoRoot.children];
+    doomed.forEach((child) => {
+      child.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const material = mesh.material as THREE.Material | undefined;
+        if (material) {
+          const map = (material as THREE.MeshBasicMaterial).map;
+          if (map) map.dispose();
+          material.dispose();
+        }
+      });
+      photoRoot.remove(child);
+    });
+    photoFrames = [];
+  }
+
+  function buildPhotos(memory: Memory) {
+    clearPhotos();
+    const media = memory.media.length > 0 ? memory.media : [];
+    media.forEach((item, index) => {
+      const group = new THREE.Group();
+      const holder = new THREE.Group();
+      group.add(holder);
+      const border = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ color: '#caa86a', transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }),
+      );
+      const image = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ color: '#1a2236', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }),
+      );
+      image.position.z = 0.001;
+      const glow = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: starTexture,
+          color: '#f0c97d',
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      );
+      glow.position.z = -0.01;
+      holder.add(glow, border, image);
+      let badge: THREE.Sprite | null = null;
+      if (item.type === 'video') {
+        badge = makePlayBadge();
+        badge.position.z = 0.003;
+        holder.add(badge);
+      }
+      group.userData.photoIndex = index;
+      image.userData.photoIndex = index;
+      border.userData.photoIndex = index;
+      photoRoot.add(group);
+      const frame: PhotoFrame = { group, holder, image, border, glow, badge, index, aspect: 4 / 3, loaded: false };
+      photoFrames.push(frame);
+      const src = item.type === 'video' ? item.poster ?? item.src : item.src;
+      textureLoaderPhotos.load(src, (texture) => {
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = 4;
+        const img = texture.image as { width?: number; height?: number };
+        if (img?.width && img?.height) frame.aspect = img.width / img.height;
+        const material = image.material as THREE.MeshBasicMaterial;
+        material.map = texture;
+        material.color.set('#ffffff');
+        frame.loaded = true;
+        layoutFrame(frame);
+      });
+      layoutFrame(frame);
+    });
+    photoReveal = 0;
+  }
+
+  function layoutFrame(frame: PhotoFrame) {
+    const aspect = THREE.MathUtils.clamp(frame.aspect, 0.62, 1.8);
+    const h = aspect >= 1 ? 1 / aspect : 1;
+    const w = aspect >= 1 ? 1 : aspect;
+    frame.image.geometry.dispose();
+    frame.image.geometry = makeFrameGeometry(w, h, 0.045);
+    frame.border.geometry.dispose();
+    frame.border.geometry = makeFrameGeometry(w + 0.028, h + 0.028, 0.055);
+    frame.glow.scale.set(w * 1.9, h * 1.9, 1);
+    frame.group.userData.w = w;
+    frame.group.userData.h = h;
+  }
+
+  // ---- country outline
+  function pointInRing(lng: number, lat: number, ring: Array<[number, number]>): boolean {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      const intersect = yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  const COUNTRY_EN: Record<string, string> = {
+    中国: 'China', 日本: 'Japan', 法国: 'France', 冰岛: 'Iceland', 瑞士: 'Switzerland', 澳大利亚: 'Australia',
+    希腊: 'Greece', 美国: 'United States of America', 英国: 'United Kingdom', 意大利: 'Italy', 印度尼西亚: 'Indonesia',
+    捷克: 'Czechia', 新加坡: 'Singapore', 埃及: 'Egypt', 巴西: 'Brazil', 加拿大: 'Canada', 韩国: 'South Korea',
+    泰国: 'Thailand', 西班牙: 'Spain', 德国: 'Germany', 新西兰: 'New Zealand', 马来西亚: 'Malaysia', 越南: 'Vietnam',
+    土耳其: 'Turkey', 俄罗斯: 'Russia', 印度: 'India', 阿联酋: 'United Arab Emirates', 荷兰: 'Netherlands',
+    葡萄牙: 'Portugal', 奥地利: 'Austria', 挪威: 'Norway', 瑞典: 'Sweden', 芬兰: 'Finland', 丹麦: 'Denmark',
+    墨西哥: 'Mexico', 秘鲁: 'Peru', 阿根廷: 'Argentina', 南非: 'South Africa', 摩洛哥: 'Morocco', 菲律宾: 'Philippines',
+    柬埔寨: 'Cambodia', 尼泊尔: 'Nepal', 马尔代夫: 'Maldives',
+  };
+
+  function findCountryPolygons(memory: Memory): Array<Array<Array<[number, number]>>> | null {
+    if (!countryRings) return null;
+    const english = COUNTRY_EN[memory.country.trim()];
+    if (english && countryRings[english]) return countryRings[english];
+    if (countryRings[memory.country.trim()]) return countryRings[memory.country.trim()];
+    for (const polys of Object.values(countryRings)) {
+      for (const poly of polys) {
+        if (poly[0] && pointInRing(memory.lng, memory.lat, poly[0])) return polys;
+      }
+    }
+    return null;
+  }
+
+  function clearOutline() {
+    outlineLines.forEach((line) => {
+      line.geometry.dispose();
+      line.material.dispose();
+      outlineRoot.remove(line);
+    });
+    outlineLines = [];
+  }
+
+  function showOutlineFor(id: string | null) {
+    if (outlineCountryFor === id && outlineLines.length > 0) {
+      outlineTarget = id ? 1 : 0;
+      return;
+    }
+    outlineCountryFor = id;
+    clearOutline();
+    if (!id) {
+      outlineTarget = 0;
+      return;
+    }
+    const memory = memories.find((item) => item.id === id);
+    if (!memory) return;
+    const polys = findCountryPolygons(memory);
+    if (!polys) {
+      outlineTarget = 0;
+      return;
+    }
+    const width = host.clientWidth || window.innerWidth;
+    const height = host.clientHeight || window.innerHeight;
+    polys.forEach((poly) => {
+      poly.forEach((ring) => {
+        if (ring.length < 3) return;
+        const positions: number[] = [];
+        ring.forEach(([lng, lat]) => {
+          const v = latLngToVector3(lat, lng, EARTH_RADIUS * 1.004);
+          positions.push(v.x, v.y, v.z);
+        });
+        const first = latLngToVector3(ring[0][1], ring[0][0], EARTH_RADIUS * 1.004);
+        positions.push(first.x, first.y, first.z);
+        const make = (linewidth: number, opacity: number, color: string, order: number) => {
+          const geometry = new LineGeometry();
+          geometry.setPositions(positions);
+          const material = new LineMaterial({
+            color: new THREE.Color(color).getHex(),
+            transparent: true,
+            opacity,
+            linewidth,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          });
+          material.resolution.set(width, height);
+          const line = new Line2(geometry, material);
+          line.frustumCulled = false;
+          line.renderOrder = order;
+          line.userData.baseOpacity = opacity;
+          outlineRoot.add(line);
+          outlineLines.push(line);
+        };
+        make(5.5, 0.16, '#e8c582', 5);
+        make(1.6, 0.95, '#ffe7b0', 6);
+      });
+    });
+    outlineTarget = 1;
+  }
+
+  // ---- filaments
+  function clearFilaments() {
+    filaments.forEach((f) => {
+      [f.core, f.halo].forEach((line) => {
+        line.geometry.dispose();
+        line.material.dispose();
+        filamentRoot.remove(line);
+      });
+      f.dust.geometry.dispose();
+      (f.dust.material as THREE.Material).dispose();
+      filamentRoot.remove(f.dust);
+      (f.head.material as THREE.Material).dispose();
+      filamentRoot.remove(f.head);
+    });
+    filaments = [];
+  }
+
+  function surfaceArc(from: THREE.Vector3, to: THREE.Vector3, lift: number): THREE.Curve<THREE.Vector3> {
+    const a = from.clone().normalize();
+    const b = to.clone().normalize();
+    const omega = Math.acos(THREE.MathUtils.clamp(a.dot(b), -1, 1));
+    const sinOmega = Math.sin(omega);
+    const points: THREE.Vector3[] = [];
+    const segments = 40;
+    for (let i = 0; i <= segments; i += 1) {
+      const t = i / segments;
+      let point: THREE.Vector3;
+      if (sinOmega < 1e-5) point = a.clone();
+      else point = a.clone().multiplyScalar(Math.sin((1 - t) * omega) / sinOmega).add(b.clone().multiplyScalar(Math.sin(t * omega) / sinOmega));
+      const r = 1.008 + lift * Math.sin(Math.PI * t) * Math.min(1.2, 0.35 + omega);
+      points.push(point.normalize().multiplyScalar(r));
+    }
+    return new THREE.CatmullRomCurve3(points);
+  }
+
+  function launchFilament(options: {
+    curve: THREE.Curve<THREE.Vector3>;
+    targetId: string | null;
+    delay?: number;
+    duration?: number;
+    hold?: number;
+    revealOnLand?: boolean;
+  }) {
+    const width = host.clientWidth || window.innerWidth;
+    const height = host.clientHeight || window.innerHeight;
+    const positions = new Float32Array(FILAMENT_POINTS * 3);
+    const colors = new Float32Array(FILAMENT_POINTS * 3);
+    for (let i = 0; i < FILAMENT_POINTS; i += 1) {
+      const fade = Math.pow(i / (FILAMENT_POINTS - 1), 2.2);
+      colors[i * 3] = 1.0 * fade;
+      colors[i * 3 + 1] = 0.9 * fade;
+      colors[i * 3 + 2] = 0.66 * fade;
+    }
+    const makeLine = (linewidth: number, opacity: number, order: number) => {
+      const geometry = new LineGeometry();
+      geometry.setPositions(positions);
+      geometry.setColors(colors);
+      const material = new LineMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity,
+        linewidth,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      material.resolution.set(width, height);
+      const line = new Line2(geometry, material);
+      line.frustumCulled = false;
+      line.renderOrder = order;
+      line.visible = false;
+      filamentRoot.add(line);
+      return line;
+    };
+    const halo = makeLine(3.4, 0.3, 7);
+    const core = makeLine(1.25, 1, 8);
+    const head = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: starMap,
+        color: '#fff4d8',
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    head.scale.setScalar(0.07);
+    head.renderOrder = 10;
+    head.visible = false;
+    filamentRoot.add(head);
+    const dustPositions = new Float32Array(DUST_COUNT * 3);
+    const dustSeeds = new Float32Array(DUST_COUNT * 3);
+    for (let i = 0; i < DUST_COUNT; i += 1) {
+      dustSeeds[i * 3] = Math.random();
+      dustSeeds[i * 3 + 1] = (Math.random() - 0.5) * 2;
+      dustSeeds[i * 3 + 2] = (Math.random() - 0.5) * 2;
+    }
+    const dustGeometry = new THREE.BufferGeometry();
+    dustGeometry.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    const dust = new THREE.Points(
+      dustGeometry,
+      new THREE.PointsMaterial({
+        size: 0.012,
+        map: starTexture,
+        color: '#ffe6ad',
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    dust.frustumCulled = false;
+    dust.visible = false;
+    filamentRoot.add(dust);
+    filaments.push({
+      curve: options.curve,
+      core,
+      halo,
+      head,
+      dust,
+      dustSeeds,
+      positions,
+      start: clockTime,
+      duration: options.duration ?? 1.25,
+      hold: options.hold ?? 0.9,
+      targetId: options.targetId,
+      landed: false,
+      revealOnLand: options.revealOnLand ?? false,
+      delay: options.delay ?? 0,
+    });
+  }
+
+  let clockTime = 0;
+  let openingClock = -1;
+
+  function triggerRipple(markerId: string | null) {
+    if (!markerId) return;
+    const marker = markers.find((item) => item.id === markerId);
+    if (!marker) return;
+    ripple.position.copy(marker.local.clone().normalize().multiplyScalar(1.008));
+    ripple.lookAt(marker.local.clone().multiplyScalar(3));
+    ripple.visible = true;
+    rippleClock = 0;
+    marker.ignite = 1;
+  }
+
+  function filamentToCity(fromId: string | null, toId: string) {
+    const target = markers.find((item) => item.id === toId);
+    if (!target) return;
+    const fromMarker = fromId ? markers.find((item) => item.id === fromId) : null;
+    let from: THREE.Vector3;
+    if (fromMarker) {
+      from = fromMarker.local.clone();
+    } else {
+      // start from a point on the ambient orbit, offset from the target
+      const t = target.local.clone().normalize();
+      const side = new THREE.Vector3(0, 1, 0).cross(t);
+      if (side.lengthSq() < 1e-5) side.set(1, 0, 0);
+      from = t.clone().add(side.normalize().multiplyScalar(1.3)).add(new THREE.Vector3(0, 0.45, 0)).normalize();
+    }
+    // keep only the latest focus filament
+    clearFilaments();
+    launchFilament({ curve: surfaceArc(from, target.local, 0.22), targetId: toId, duration: 1.3, hold: 6.5 });
+  }
+
+  function updateFilaments(time: number, dt: number) {
+    const survivors: Filament[] = [];
+    filaments.forEach((f) => {
+      const local = (time - f.start - f.delay) / f.duration;
+      if (local < 0) {
+        survivors.push(f);
+        return;
+      }
+      const total = 1 + f.hold / f.duration + 0.6 / f.duration;
+      if (local > total) {
+        [f.core, f.halo].forEach((line) => {
+          line.geometry.dispose();
+          line.material.dispose();
+          filamentRoot.remove(line);
+        });
+        f.dust.geometry.dispose();
+        (f.dust.material as THREE.Material).dispose();
+        filamentRoot.remove(f.dust);
+        (f.head.material as THREE.Material).dispose();
+        filamentRoot.remove(f.head);
+        return;
+      }
+      survivors.push(f);
+      const t = Math.min(1, local);
+      const eased = 1 - Math.pow(1 - t, 2.4);
+      // tail follows: after landing the tail catches up to the head and the filament fades
+      const after = Math.max(0, local - 1 - f.hold / f.duration) / (0.6 / f.duration);
+      const tail = Math.min(eased, after * eased);
+      const fade = local <= 1 + f.hold / f.duration ? 1 : Math.max(0, 1 - after);
+      for (let i = 0; i < FILAMENT_POINTS; i += 1) {
+        const u = tail + (eased - tail) * (i / (FILAMENT_POINTS - 1));
+        const point = f.curve.getPoint(THREE.MathUtils.clamp(u, 0, 1));
+        f.positions[i * 3] = point.x;
+        f.positions[i * 3 + 1] = point.y;
+        f.positions[i * 3 + 2] = point.z;
+      }
+      f.core.geometry.setPositions(f.positions);
+      f.halo.geometry.setPositions(f.positions);
+      const visible = eased - tail > 0.004;
+      f.core.visible = visible;
+      f.halo.visible = visible;
+      f.core.material.opacity = 0.95 * fade;
+      f.halo.material.opacity = 0.16 * fade;
+
+      const headPos = f.curve.getPoint(eased);
+      f.head.position.copy(headPos);
+      f.head.visible = t < 1;
+      f.head.scale.setScalar(0.06 + 0.02 * Math.sin(time * 9));
+
+      const dustAttr = f.dust.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < DUST_COUNT; i += 1) {
+        const seed = f.dustSeeds[i * 3];
+        const u = eased - seed * 0.36 - ((time * 0.05) % 0.04);
+        const point = f.curve.getPoint(THREE.MathUtils.clamp(u, 0, 1));
+        const n = point.clone().normalize();
+        const side = new THREE.Vector3(0, 1, 0).cross(n).normalize();
+        const up = n.clone().cross(side).normalize();
+        const jitter = 0.006 + seed * 0.01;
+        point.addScaledVector(side, f.dustSeeds[i * 3 + 1] * jitter).addScaledVector(up, f.dustSeeds[i * 3 + 2] * jitter);
+        dustAttr.setXYZ(i, point.x, point.y, point.z);
+      }
+      dustAttr.needsUpdate = true;
+      f.dust.visible = visible;
+      (f.dust.material as THREE.PointsMaterial).opacity = 0.85 * fade;
+
+      if (t >= 1 && !f.landed) {
+        f.landed = true;
+        triggerRipple(f.targetId);
+        if (f.revealOnLand && f.targetId) {
+          const marker = markers.find((item) => item.id === f.targetId);
+          if (marker) marker.reveal = 1;
+        }
+      }
+    });
+    filaments = survivors;
+    void dt;
+  }
+
+  function computeFocus(): string | null {
+    let bestId: string | null = null;
+    let best = -Infinity;
+    const facingDir = cameraDirection();
+    markers.forEach((marker) => {
+      const world = marker.local.clone().applyQuaternion(globe.quaternion).normalize();
+      // closeness to the front-center: angular alignment with camera direction
+      const facing = world.dot(facingDir);
+      if (facing > best) {
+        best = facing;
+        bestId = marker.id;
+      }
+    });
+    return best > 0.2 ? bestId : null;
+  }
+
+  function setFocus(next: string | null, launch: boolean) {
+    if (next === focusId) return;
+    const previous = focusId;
+    focusId = next;
+    highlightedId = next;
+    showOutlineFor(next);
+    if (next && launch && !revealPending && performance.now() - lastFocusFilamentAt > 250) {
+      lastFocusFilamentAt = performance.now();
+      filamentToCity(previous, next);
+    }
+    options.onFocusChange?.(next);
+  }
+
+  function cityDistance(): number {
+    const aspect = camera.aspect > 0 ? camera.aspect : 1;
+    return aspect < 1 ? CITY_RADIUS * 1.08 : CITY_RADIUS;
+  }
+
   function clearStreams() {
     const doomed = [...streamRoot.children];
     doomed.forEach((child) => {
@@ -632,6 +1259,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       marker.reveal = 1;
     });
     clearStreams();
+    openingClock = -1;
     if (revealResolve) {
       revealResolve();
       revealResolve = null;
@@ -714,27 +1342,31 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const from = latLngToVector3(ordered[i].lat, ordered[i].lng, 1);
       const to = latLngToVector3(ordered[i + 1].lat, ordered[i + 1].lng, 1);
       const points = greatCirclePoints(from, to, 72, 1);
-      const curve = new THREE.CatmullRomCurve3(points);
-      const tube = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, 96, 0.0026, 6, false),
-        new THREE.MeshBasicMaterial({
-          color: '#f0c97d',
+      const width = host.clientWidth || window.innerWidth;
+      const height = host.clientHeight || window.innerHeight;
+      const positions: number[] = [];
+      points.forEach((pt) => positions.push(pt.x, pt.y, pt.z));
+      const makeRoute = (linewidth: number, opacity: number) => {
+        const geometry = new LineGeometry();
+        geometry.setPositions(positions);
+        const material = new LineMaterial({
+          color: new THREE.Color('#f0c97d').getHex(),
           transparent: true,
-          opacity: 0.72,
+          opacity,
+          linewidth,
           depthWrite: false,
-        }),
-      );
+          blending: THREE.AdditiveBlending,
+        });
+        material.resolution.set(width, height);
+        const line = new Line2(geometry, material);
+        line.frustumCulled = false;
+        line.userData.baseOpacity = opacity;
+        return line;
+      };
+      const tube = makeRoute(0.8, 0.42);
       arcRoot.add(tube);
 
-      const glow = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, 96, 0.006, 6, false),
-        new THREE.MeshBasicMaterial({
-          color: '#e8c582',
-          transparent: true,
-          opacity: 0.12,
-          depthWrite: false,
-        }),
-      );
+      const glow = makeRoute(2.2, 0.08);
       arcRoot.add(glow);
 
       const pulse = new THREE.Mesh(
@@ -816,6 +1448,19 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     };
   }
 
+  function pickPhoto(event: PointerEvent): number | null {
+    if (photoFrames.length === 0 || photoReveal < 0.5) return null;
+    const pointer = pointerPosition(event);
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(pointer.x, pointer.y), camera);
+    const hits = raycaster.intersectObjects(
+      photoFrames.flatMap((frame) => [frame.image, frame.border]),
+      false,
+    );
+    if (hits.length === 0) return null;
+    return Number(hits[0].object.userData.photoIndex);
+  }
+
   function pickMemory(event: PointerEvent): string | null {
     const pointer = pointerPosition(event);
     const raycaster = new THREE.Raycaster();
@@ -855,7 +1500,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const points = [...activePointers.values()];
       const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
       if (pinchDistance > 0) {
-        targetRadius = clamp(targetRadius * (pinchDistance / Math.max(distance, 1)), MIN_RADIUS, MAX_RADIUS);
+        handleZoomScale(pinchDistance / Math.max(distance, 1));
       }
       pinchDistance = distance;
       pointerMoved = true;
@@ -880,10 +1525,15 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     if (activePointers.size === 0) {
       dragging = false;
       if (!pointerMoved) {
-        const id = pickMemory(event);
-        if (id) {
-          highlightedId = id;
-          options.onSelect(id);
+        const photo = cityId ? pickPhoto(event) : null;
+        if (photo !== null && cityId) {
+          photoIndex = photo;
+          options.onPhotoTap?.(cityId, photo);
+        } else {
+          const id = pickMemory(event);
+          if (id && !revealPending) {
+            options.onSelect(id);
+          }
         }
       }
     }
@@ -892,9 +1542,65 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
 
   function onWheel(event: WheelEvent) {
     event.preventDefault();
-    targetRadius = clamp(targetRadius + event.deltaY * 0.0016, MIN_RADIUS, MAX_RADIUS);
-    lastInteract = performance.now();
+    handleZoomDelta(event.deltaY);
     options.onInteract();
+  }
+
+  function handleZoomScale(factor: number) {
+    if (revealPending) return;
+    if (cityId) {
+      const next = targetRadius * factor;
+      if (next > cityDistance() * 1.45) {
+        exitCityMode();
+      } else {
+        targetRadius = clamp(next, MIN_RADIUS, cityDistance() * 1.45);
+      }
+    } else {
+      const next = clamp(targetRadius * factor, MIN_RADIUS, MAX_RADIUS);
+      if (factor < 1 && next < fittedRadius * 0.62 && focusId) {
+        enterCityMode(focusId);
+      } else {
+        targetRadius = next;
+      }
+    }
+    lastInteract = performance.now();
+  }
+
+  function handleZoomDelta(deltaY: number) {
+    handleZoomScale(Math.exp(deltaY * 0.0012));
+  }
+
+  function enterCityMode(id: string): Promise<void> {
+    const memory = memories.find((item) => item.id === id);
+    if (!memory) return Promise.resolve();
+    const changed = cityId !== id;
+    cityId = id;
+    if (changed) {
+      photoIndex = 0;
+      buildPhotos(memory);
+    }
+    const alreadyFocused = focusId === id;
+    setFocus(id, !alreadyFocused);
+    if (alreadyFocused && changed) {
+      lastFocusFilamentAt = performance.now();
+      filamentToCity(null, id);
+    }
+    flyTarget = null;
+    resolveFlight();
+    const local = latLngToVector3(memory.lat, memory.lng, 1);
+    options.onCityChange?.(id);
+    return beginFlight(facingQuaternion(local, cameraDirection()), cityDistance());
+  }
+
+  function exitCityMode(): Promise<void> {
+    if (!cityId) return Promise.resolve();
+    cityId = null;
+    options.onCityChange?.(null);
+    flyTarget = null;
+    resolveFlight();
+    targetRadius = fittedRadius;
+    lastInteract = performance.now();
+    return Promise.resolve();
   }
 
   function rotateInternal(dx: number, dy: number) {
@@ -970,6 +1676,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const y = (-projected.y * 0.5 + 0.5) * height;
       const crowded = placed.some((item) => Math.abs(item.x - x) < 108 && Math.abs(item.y - y) < 34);
       if (crowded && marker.id !== highlightedId) return;
+      if (cityId && marker.id !== cityId) return;
+      if (y > height - (width < 860 ? 150 : 96) || y < 70) return;
       placed.push({ x, y });
       visibleLabels.add(marker.id);
     });
@@ -1046,6 +1754,130 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       material.opacity = base * arcsReveal;
     });
 
+    // dim the route threads while zoomed into a city so they never read as thick bars
+    const routeDim = cityId ? 0.35 : THREE.MathUtils.clamp((targetRadius - 1.3) / 1.2, 0.45, 1);
+    arcRoot.traverse((node) => {
+      const line = node as Line2;
+      if (line.isLine2 && line.userData.baseOpacity !== undefined) {
+        line.material.opacity = (line.userData.baseOpacity as number) * routeDim * arcsReveal;
+      }
+    });
+
+    clockTime = time;
+    updateFilaments(time, dt);
+
+    // opening reveal completion: all pins revealed
+    if (openingClock >= 0) {
+      openingClock += dt;
+      const revealed = markers.filter((marker) => marker.reveal >= 1).length;
+      if (revealed > 0) arcsReveal = Math.min(1, arcsReveal + dt * 0.9);
+      if (markers.length > 0 && revealed === markers.length && filaments.length === 0) finishReveal();
+    }
+    // focus tracking while rotating (overview only)
+    if (!revealPending && focusEnabled && !cityId) {
+      const candidate = computeFocus();
+      if (candidate !== focusCandidate) {
+        focusCandidate = candidate;
+        focusCandidateSince = time;
+      } else if (candidate !== focusId && time - focusCandidateSince > 0.22) {
+        setFocus(candidate, true);
+      }
+    }
+
+    // outline fade + shimmer
+    outlineOpacity += (outlineTarget - outlineOpacity) * (1 - Math.exp(-dt * 4));
+    const shimmer = 0.86 + 0.14 * Math.sin(time * 2.6);
+    outlineLines.forEach((line) => {
+      line.material.opacity = (line.userData.baseOpacity as number) * outlineOpacity * shimmer;
+      line.visible = outlineOpacity > 0.01;
+    });
+    outlineRoot.visible = outlineOpacity > 0.01;
+
+    // city halo rings
+    const haloMarker = focusId ? markers.find((item) => item.id === focusId) : null;
+    if (haloMarker && haloMarker.reveal > 0 && !revealPending) {
+      const base = haloMarker.local.clone().normalize();
+      [haloRing, haloRing2].forEach((ring, index) => {
+        ring.visible = true;
+        ring.position.copy(base.clone().multiplyScalar(1.007));
+        ring.lookAt(base.clone().multiplyScalar(3));
+        const phase = (time * 0.55 + index * 0.5) % 1;
+        const scale = (cityId ? 1.0 : 0.8) * (0.8 + phase * 1.6);
+        ring.scale.setScalar(scale);
+        (ring.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.55 * outlineOpacity;
+      });
+    } else {
+      haloRing.visible = false;
+      haloRing2.visible = false;
+    }
+
+    // landing ripple
+    if (rippleClock >= 0) {
+      rippleClock += dt;
+      const k = rippleClock / 0.9;
+      if (k >= 1) {
+        rippleClock = -1;
+        ripple.visible = false;
+      } else {
+        ripple.scale.setScalar(0.6 + k * 3.2);
+        (ripple.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.8;
+      }
+    }
+
+    // floating photos above the city
+    const photoTarget = cityId ? 1 : 0;
+    photoReveal += (photoTarget - photoReveal) * (1 - Math.exp(-dt * 3.2));
+    if (!cityId && photoReveal < 0.01 && photoFrames.length > 0) clearPhotos();
+    if (photoFrames.length > 0) {
+      const memory = memories.find((item) => item.id === (cityId ?? outlineCountryFor));
+      const anchor = memory ? latLngToVector3(memory.lat, memory.lng, 1) : new THREE.Vector3(0, 1, 0);
+      const normal = anchor.clone().normalize();
+      // local tangent basis
+      let east = new THREE.Vector3(0, 1, 0).cross(normal);
+      if (east.lengthSq() < 1e-6) east = new THREE.Vector3(1, 0, 0);
+      east.normalize();
+      const north = normal.clone().cross(east).normalize();
+      // orient basis so "right" follows screen horizontal: use camera orientation in globe local space
+      const inv = globe.quaternion.clone().invert();
+      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).applyQuaternion(inv);
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).applyQuaternion(inv);
+      const right = camRight.clone().sub(normal.clone().multiplyScalar(camRight.dot(normal))).normalize();
+      const up = camUp.clone().sub(normal.clone().multiplyScalar(camUp.dot(normal)));
+      up.sub(right.clone().multiplyScalar(up.dot(right))).normalize();
+      void east;
+      void north;
+      const aspectView = camera.aspect > 0 ? camera.aspect : 1;
+      const spread = aspectView < 1 ? 0.15 : 0.2;
+      photoFrames.forEach((frame, index) => {
+        const offset = index - photoIndex;
+        const selected = index === photoIndex;
+        const lift = 0.2 + (1 - photoReveal) * -0.08;
+        const bob = Math.sin(time * 1.3 + index * 1.7) * 0.008;
+        const position = normal
+          .clone()
+          .multiplyScalar(1 + lift + bob + (selected ? 0.035 : 0))
+          .addScaledVector(right, offset * spread)
+          .addScaledVector(up, 0.13 + Math.abs(offset) * 0.02 + (selected ? 0.012 : 0));
+        frame.group.position.copy(position);
+        // billboard toward camera (in globe local space)
+        frame.group.updateWorldMatrix(true, false);
+        frame.holder.lookAt(camera.position);
+        const size = (aspectView < 1 ? 0.15 : 0.17) * (selected ? 1.14 : 0.94) * (0.6 + 0.4 * photoReveal);
+        frame.holder.scale.setScalar(size);
+        const appear = THREE.MathUtils.clamp(photoReveal * 1.2 - index * 0.08, 0, 1);
+        (frame.image.material as THREE.MeshBasicMaterial).opacity = frame.loaded ? appear : appear * 0.4;
+        const borderMat = frame.border.material as THREE.MeshBasicMaterial;
+        borderMat.opacity = appear * (selected ? 1 : 0.7);
+        borderMat.color.set(selected ? '#ffe3a3' : '#b9965a');
+        (frame.glow.material as THREE.SpriteMaterial).opacity = selected ? appear * 0.55 : 0;
+        if (frame.badge) (frame.badge.material as THREE.SpriteMaterial).opacity = appear * 0.95;
+        frame.group.visible = appear > 0.01;
+        frame.image.renderOrder = selected ? 13 : 12;
+        frame.border.renderOrder = selected ? 13 : 12;
+      });
+    }
+    photoRoot.visible = photoFrames.length > 0;
+
     pulses.forEach((pulse) => {
       const t = (time * 0.12 + pulse.offset) % 1;
       const scaled = t * (pulse.points.length - 1);
@@ -1055,6 +1887,12 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       pulse.mesh.position.copy(pulse.points[index]).lerp(pulse.points[next], localT);
     });
 
+    const viewShift = photoReveal * (camera.aspect < 1 ? -0.1 : -0.06);
+    if (Math.abs(viewShift - appliedViewShift) > 0.0005) {
+      appliedViewShift = viewShift;
+      if (viewShift > 0.001) camera.setViewOffset(width, height, 0, -height * viewShift, width, height);
+      else camera.clearViewOffset();
+    }
     renderer.render(scene, camera);
     labelRenderer.render(scene, camera);
   }
@@ -1070,12 +1908,16 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     focusMemory(id) {
       const memory = memories.find((item) => item.id === id);
       if (!memory) return Promise.resolve();
-      highlightedId = id;
       const local = latLngToVector3(memory.lat, memory.lng, 1);
-      return beginFlight(facingQuaternion(local, cameraDirection()), Math.max(MIN_RADIUS, fittedRadius * 0.78));
+      setFocus(id, focusId !== id);
+      return beginFlight(facingQuaternion(local, cameraDirection()), cityId ? cityDistance() : fittedRadius * 0.9);
     },
     resetView() {
-      highlightedId = null;
+      if (cityId) {
+        cityId = null;
+        options.onCityChange?.(null);
+      }
+      palmZoom = false;
       palmZoom = false;
       labelsHidden = false;
       return beginFlight(homeQuaternion.clone(), fittedRadius);
@@ -1086,15 +1928,14 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       rotateInternal(dx, dy);
     },
     zoomBy(delta) {
-      targetRadius = clamp(targetRadius + delta, MIN_RADIUS, MAX_RADIUS);
-      lastInteract = performance.now();
+      handleZoomDelta(delta * 600);
     },
     setPalmZoom(active) {
       palmZoom = active;
-      if (active) {
-        targetRadius = clamp(Math.min(targetRadius, fittedRadius * 0.78), MIN_RADIUS, MAX_RADIUS);
-        lastInteract = performance.now();
+      if (active && !cityId && focusId && !revealPending) {
+        void enterCityMode(focusId);
       }
+      lastInteract = performance.now();
     },
     setLabelsHidden(hidden: boolean) {
       labelsHidden = hidden;
@@ -1117,6 +1958,13 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     prepareReveal() {
       revealPending = true;
       arcsReveal = 0;
+      cityId = null;
+      focusId = null;
+      highlightedId = null;
+      clearFilaments();
+      clearPhotos();
+      showOutlineFor(null);
+      outlineOpacity = 0;
       flyTarget = null;
       resolveFlight();
       globe.quaternion.copy(homeQuaternion);
@@ -1133,94 +1981,73 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     playReveal() {
       if (!revealPending) return Promise.resolve();
       clearStreams();
+      clearFilaments();
       const ordered = [...markers];
-      const origin = cameraDirection().applyQuaternion(globe.quaternion.clone().invert()).normalize().multiplyScalar(1.62);
+      const origin = cameraDirection().applyQuaternion(globe.quaternion.clone().invert()).normalize().multiplyScalar(1.7);
       ordered.forEach((marker, index) => {
-        const target = marker.local.clone().normalize().multiplyScalar(1.035);
-        const mid = origin.clone().add(target).multiplyScalar(0.5);
+        const target = marker.local.clone().normalize();
+        const mid = origin.clone().normalize().add(target).multiplyScalar(0.5);
         const side = new THREE.Vector3().crossVectors(origin, target);
         if (side.lengthSq() < 1e-6) side.set(0, 1, 0);
-        side.normalize().multiplyScalar((index % 2 === 0 ? 1 : -1) * 0.22);
-        const control = mid.normalize().multiplyScalar(1.95 + (index % 3) * 0.12).add(side);
-        const curve = new THREE.QuadraticBezierCurve3(origin.clone(), control, target);
-        const head = new THREE.Sprite(
-          new THREE.SpriteMaterial({
-            map: starMap,
-            color: '#fff3d0',
-            transparent: true,
-            depthWrite: false,
-            depthTest: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        head.scale.setScalar(0.24);
-        head.renderOrder = 10;
-        const trailPositions = new Float32Array(TRAIL_POINTS * 3);
-        const trailGeometry = new LineGeometry();
-        trailGeometry.setPositions(trailPositions);
-        const trailColors = new Float32Array(TRAIL_POINTS * 3);
-        for (let i = 0; i < TRAIL_POINTS; i += 1) {
-          const fade = Math.pow(i / (TRAIL_POINTS - 1), 1.6);
-          trailColors[i * 3] = 1.0 * fade;
-          trailColors[i * 3 + 1] = 0.86 * fade;
-          trailColors[i * 3 + 2] = 0.55 * fade;
-        }
-        trailGeometry.setColors(trailColors);
-        const trail = new Line2(
-          trailGeometry,
-          new LineMaterial({
-            vertexColors: true,
-            transparent: true,
-            opacity: 1,
-            linewidth: 2.6,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        trail.material.resolution.set(host.clientWidth || window.innerWidth, host.clientHeight || window.innerHeight);
-        const glowGeometry = new LineGeometry();
-        glowGeometry.setPositions(trailPositions);
-        glowGeometry.setColors(trailColors);
-        const glow = new Line2(
-          glowGeometry,
-          new LineMaterial({
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.35,
-            linewidth: 9,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        glow.material.resolution.set(host.clientWidth || window.innerWidth, host.clientHeight || window.innerHeight);
-        glow.frustumCulled = false;
-        glow.renderOrder = 8;
-        glow.visible = false;
-        trail.frustumCulled = false;
-        trail.renderOrder = 9;
-        head.visible = false;
-        trail.visible = false;
-        streamRoot.add(glow, trail, head);
-        streams.push({
-          markerId: marker.id,
+        side.normalize().multiplyScalar((index % 2 === 0 ? 1 : -1) * (0.18 + (index % 3) * 0.06));
+        const control = mid.normalize().multiplyScalar(1.55 + (index % 3) * 0.1).add(side);
+        const curve = new THREE.QuadraticBezierCurve3(origin.clone(), control, target.clone().multiplyScalar(1.01));
+        launchFilament({
           curve,
-          head,
-          trail,
-          trailPositions,
-          glow,
-          delay: 0.2 + index * 0.3,
-          duration: 1.5,
-          ignited: false,
+          targetId: marker.id,
+          delay: 0.1 + index * 0.24,
+          duration: 1.45,
+          hold: 0.35,
+          revealOnLand: true,
         });
       });
-      streamClock = 0;
+      openingClock = 0;
       lastInteract = performance.now();
       return new Promise((resolve) => {
         revealResolve = resolve;
         window.setTimeout(() => {
           if (revealResolve === resolve) finishReveal();
-        }, 1200 + ordered.length * 260 + 2600);
+        }, 1500 + ordered.length * 240 + 2600);
       });
+    },
+    enterCity(id) {
+      if (revealPending) finishReveal();
+      return enterCityMode(id);
+    },
+    exitCity() {
+      return exitCityMode();
+    },
+    getCityId() {
+      return cityId;
+    },
+    getFocusId() {
+      return focusId;
+    },
+    setPhotoIndex(index) {
+      const count = photoFrames.length;
+      if (count === 0) {
+        photoIndex = Math.max(0, index);
+        return;
+      }
+      photoIndex = ((index % count) + count) % count;
+    },
+    stepPhoto(direction) {
+      const count = photoFrames.length;
+      if (count === 0) return 0;
+      photoIndex = (photoIndex + direction + count) % count;
+      return photoIndex;
+    },
+    getPhotoIndex() {
+      return photoIndex;
+    },
+    getPhotoCount() {
+      return photoFrames.length;
+    },
+    zoomScale(factor) {
+      handleZoomScale(factor);
+    },
+    setFocusEnabled(enabled) {
+      focusEnabled = enabled;
     },
     skipReveal() {
       finishReveal();

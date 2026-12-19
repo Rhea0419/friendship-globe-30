@@ -937,3 +937,56 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   }
   .manage-panel.is-open { transform: translateY(0); }
 }
+
+/* ---------- v3: hidden camera + minimal gesture pill ---------- */
+.gesture-video-hidden {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.gesture-pill {
+  position: absolute;
+  left: 50%;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(8, 13, 26, 0.66);
+  border: 1px solid rgba(232, 197, 130, 0.26);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: rgba(248, 244, 236, 0.86);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.gesture-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f0c97d;
+  box-shadow: 0 0 8px rgba(240, 201, 125, 0.9);
+  animation: hintPulse 2.2s ease-in-out infinite;
+}
+
+@media (max-width: 860px) {
+  .gesture-pill {
+    bottom: calc(136px + env(safe-area-inset-bottom));
+    font-size: 11px;
+  }
+}
+
+.city-mode .hint { opacity: 0; }

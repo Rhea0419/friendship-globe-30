@@ -8,16 +8,37 @@ type MemoryLightboxProps = {
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
+  initialSlide?: number;
+  onSlideChange?: (index: number) => void;
 };
 
-export function MemoryLightbox({ memory, index, total, onClose, onPrev, onNext }: MemoryLightboxProps) {
-  const [slide, setSlide] = useState(0);
+export function MemoryLightbox({
+  memory,
+  index,
+  total,
+  onClose,
+  onPrev,
+  onNext,
+  initialSlide = 0,
+  onSlideChange,
+}: MemoryLightboxProps) {
+  const [slide, setSlide] = useState(initialSlide);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const media = memory.media[slide] ?? memory.media[0];
 
   useEffect(() => {
-    setSlide(0);
+    setSlide(initialSlide);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memory.id]);
+
+  useEffect(() => {
+    setSlide(initialSlide);
+  }, [initialSlide]);
+
+  useEffect(() => {
+    onSlideChange?.(slide);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slide]);
 
   useEffect(() => {
     const node = videoRef.current;

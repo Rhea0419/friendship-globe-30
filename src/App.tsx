@@ -12,7 +12,6 @@ import { MemoryLightbox } from './components/MemoryLightbox';
 import { OpeningLetter, type LetterPhase } from './components/OpeningLetter';
 import { ManagePanel, type NewMemoryInput } from './components/ManagePanel';
 import { createGlobe, type GlobeHandle } from './globe/createGlobe';
-import { GESTURE_LABEL } from './gestures/classify';
 import { useHandTracking } from './gestures/useHandTracking';
 import {
   deleteCustomMemory,
@@ -62,6 +61,14 @@ export default function App() {
   const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
   const [hintVisible, setHintVisible] = useState(true);
   const [letterPhase, setLetterPhase] = useState<LetterPhase>('closed');
+  const [cityId, setCityId] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [lightboxSlide, setLightboxSlide] = useState(0);
+  const cityIdRef = useRef<string | null>(null);
+  const lightboxIdRef = useRef<string | null>(null);
+  const gestureSwipe = useRef(0);
+  cityIdRef.current = cityId;
+  lightboxIdRef.current = lightboxId;
   const letterPhaseRef = useRef<LetterPhase>('closed');
   letterPhaseRef.current = letterPhase;
 
@@ -88,10 +95,16 @@ export default function App() {
       landPoints,
       onSelect: (id) => {
         stopTour();
-        setSelectedId(id);
-        setLightboxId(id);
         setHintVisible(false);
-        void globeRef.current?.focusMemory(id);
+        enterCity(id);
+      },
+      onPhotoTap: (memoryId, index) => {
+        setLightboxSlide(index);
+        setLightboxId(memoryId);
+      },
+      onFocusChange: (id) => setFocusId(id),
+      onCityChange: (id) => {
+        setCityId(id);
       },
       onInteract: () => {
         setHintVisible(false);
@@ -177,11 +190,16 @@ export default function App() {
     }
   }
 
-  async function openMemory(id: string) {
+  function enterCity(id: string) {
     setSelectedId(id);
     setHintVisible(false);
-    setLightboxId(id);
-    await globeRef.current?.focusMemory(id);
+    setLightboxId(null);
+    void globeRef.current?.enterCity(id);
+  }
+
+  function exitCity() {
+    setLightboxId(null);
+    void globeRef.current?.exitCity();
   }
 
   function closeMemory() {
@@ -191,13 +209,15 @@ export default function App() {
   function stepMemory(direction: -1 | 1) {
     if (lightboxIndex < 0) return;
     const next = memories[(lightboxIndex + direction + memories.length) % memories.length];
-    void openMemory(next.id);
+    setLightboxSlide(0);
+    enterCity(next.id);
   }
 
   async function startTour() {
     if (touring) {
       stopTour();
       setLightboxId(null);
+      await globeRef.current?.exitCity();
       await globeRef.current?.resetView();
       return;
     }
@@ -208,14 +228,12 @@ export default function App() {
     for (const memory of memories) {
       if (!tourAlive.current) break;
       setSelectedId(memory.id);
-      await globeRef.current?.focusMemory(memory.id);
+      await globeRef.current?.enterCity(memory.id);
       if (!tourAlive.current) break;
-      setLightboxId(memory.id);
-      await sleep(4200, () => tourAlive.current);
-      setLightboxId(null);
-      await sleep(280, () => tourAlive.current);
+      await sleep(4600, () => tourAlive.current);
     }
     if (tourAlive.current) {
+      await globeRef.current?.exitCity();
       await globeRef.current?.resetView();
     }
     tourAlive.current = false;
@@ -227,18 +245,65 @@ export default function App() {
     video: videoNode,
     onMove: (dx, dy) => {
       if (tourAlive.current) stopTour();
+      if (lightboxIdRef.current) {
+        // Photo enlarged: gentle swipe left/right steps through this city's photos.
+        gestureSwipe.current += dx;
+        if (Math.abs(gestureSwipe.current) > 0.16) {
+          const direction = gestureSwipe.current > 0 ? 1 : -1;
+          gestureSwipe.current = 0;
+          setLightboxSlide((current) => {
+            const memory = memoriesRef.current.find((item) => item.id === lightboxIdRef.current);
+            const count = memory?.media.length ?? 0;
+            if (count === 0) return current;
+            return (current + direction + count) % count;
+          });
+        }
+        return;
+      }
+      if (cityIdRef.current) {
+        // City mode: gentle horizontal move switches the highlighted floating photo, one at a time.
+        gestureSwipe.current += dx;
+        if (Math.abs(gestureSwipe.current) > 0.14) {
+          const direction = gestureSwipe.current > 0 ? 1 : -1;
+          gestureSwipe.current = 0;
+          globeRef.current?.stepPhoto(direction);
+        }
+        return;
+      }
+      gestureSwipe.current = 0;
       globeRef.current?.rotateBy(dx, dy);
     },
-    onOpenPalm: (active) => {
-      globeRef.current?.setPalmZoom(active);
+    onSpread: () => {
+      if (tourAlive.current) stopTour();
+      if (lightboxIdRef.current) return;
+      if (!cityIdRef.current) {
+        const id = globeRef.current?.getFocusId();
+        if (id) enterCity(id);
+      }
     },
     onPinch: () => {
-      const id = globeRef.current?.getFacingMemoryId();
-      if (id) void openMemory(id);
+      if (lightboxIdRef.current) return;
+      const city = cityIdRef.current;
+      if (city) {
+        const index = globeRef.current?.getPhotoIndex() ?? 0;
+        setLightboxSlide(index);
+        setLightboxId(city);
+        return;
+      }
+      const id = globeRef.current?.getFocusId();
+      if (id) enterCity(id);
     },
     onFist: () => {
       stopTour();
-      setLightboxId(null);
+      gestureSwipe.current = 0;
+      if (lightboxIdRef.current) {
+        closeMemory();
+        return;
+      }
+      if (cityIdRef.current) {
+        exitCity();
+        return;
+      }
       void globeRef.current?.resetView();
     },
   });
@@ -267,6 +332,7 @@ export default function App() {
     setPanelOpen(false);
     globeRef.current?.prepareReveal();
     void globeRef.current?.resetView();
+    setCityId(null);
     letterPhaseRef.current = 'closed';
     setLetterPhase('closed');
   }
@@ -286,13 +352,30 @@ export default function App() {
     };
     const saved = await saveCustomMemory(memory, input.files);
     setCustomMemories((current) => [...current, saved]);
-    void openMemory(saved.id);
+    enterCity(saved.id);
   }
 
   async function removeMemory(memory: Memory) {
     await deleteCustomMemory(memory);
     setCustomMemories((current) => current.filter((item) => item.id !== memory.id));
     if (lightboxId === memory.id) setLightboxId(null);
+  }
+
+  function gestureStatusText() {
+    const cityName = (id: string | null) => memories.find((memory) => memory.id === id)?.city ?? '';
+    if (tracking.status.startsWith('正在')) return tracking.status;
+    if (lightboxId) {
+      if (tracking.gesture === 'fist') return '握拳 · 返回城市';
+      return '照片已放大 · 左右轻扫切换 · 握拳返回';
+    }
+    if (cityId) {
+      if (tracking.gesture === 'pinch') return '捏合放大照片';
+      if (tracking.gesture === 'fist') return '握拳 · 返回全球';
+      return '手势模式 · ' + cityName(cityId) + ' · 左右轻移选照片 · 捏合放大';
+    }
+    if (tracking.gesture === 'none') return '手势模式 · 等待手掌';
+    if (tracking.gesture === 'spread') return '张开手掌 · 放大到' + (focusId ? cityName(focusId) : '城市');
+    return '手势模式' + (focusId ? ' · 聚焦' + cityName(focusId) : ' · 移动手掌转动地球');
   }
 
   return (
@@ -366,7 +449,7 @@ export default function App() {
             className={memory.id === selectedId ? 'is-active' : ''}
             onClick={() => {
               stopTour();
-              void openMemory(memory.id);
+              enterCity(memory.id);
             }}
           >
             <strong>{memory.city}</strong>
@@ -375,21 +458,13 @@ export default function App() {
         ))}
       </nav>
 
-      <div className={gestureOn ? (tracking.error ? 'gesture-dock is-on has-error' : 'gesture-dock is-on') : 'gesture-dock'}>
-        <video
-          ref={bindVideo}
-          className="gesture-preview"
-          playsInline
-          muted
-          autoPlay
-        />
-        {gestureOn && (
-          <div className="gesture-pill">
-            <strong>{GESTURE_LABEL[tracking.gesture]}</strong>
-            <span>{tracking.error ?? tracking.status}</span>
-          </div>
-        )}
-      </div>
+      <video ref={bindVideo} className="gesture-video-hidden" playsInline muted autoPlay aria-hidden="true" />
+      {gestureOn && letterPhase === 'done' && (
+        <div className="gesture-pill" role="status">
+          <span className="gesture-dot" aria-hidden="true" />
+          <span>{tracking.error ?? gestureStatusText()}</span>
+        </div>
+      )}
 
       <ManagePanel
         open={panelOpen}
@@ -437,6 +512,7 @@ export default function App() {
           onClose={closeMemory}
           onPrev={() => stepMemory(-1)}
           onNext={() => stepMemory(1)}
+          initialSlide={lightboxSlide}
         />
       )}
     </div>

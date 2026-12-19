@@ -2,13 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { publicUrl } from '../lib/publicUrl';
 import { classifyGesture, type GestureName } from './classify';
 
+export type HandPose = 'none' | 'move' | 'spread' | 'pinch' | 'fist';
+
 type HandTrackingOptions = {
   enabled: boolean;
   video: HTMLVideoElement | null;
+  /** Smoothed palm movement since last frame, in normalized units (mirrored x). */
   onMove: (dx: number, dy: number) => void;
-  onOpenPalm: (active: boolean) => void;
+  /** Fired once when a spread / open palm is held steady. */
+  onSpread: () => void;
+  /** Fired once when a pinch is held for the dwell time. */
   onPinch: () => void;
+  /** Fired once when a closed fist is held for the dwell time. */
   onFist: () => void;
+  onPose?: (pose: HandPose) => void;
 };
 
 type HandLandmarkerLike = {
@@ -18,8 +25,13 @@ type HandLandmarkerLike = {
   close: () => void;
 };
 
+const DWELL_MS = 250;
+const SPREAD_DWELL_MS = 450;
+const DEADZONE = 0.0035;
+const EMA_ALPHA = 0.32;
+
 export function useHandTracking(options: HandTrackingOptions) {
-  const [gesture, setGesture] = useState<GestureName>('none');
+  const [gesture, setGesture] = useState<HandPose>('none');
   const [status, setStatus] = useState('手势交互未开启');
   const [error, setError] = useState<string | null>(null);
   const optionsRef = useRef(options);
@@ -30,7 +42,6 @@ export function useHandTracking(options: HandTrackingOptions) {
       setGesture('none');
       setStatus('手势交互未开启');
       setError(null);
-      optionsRef.current.onOpenPalm(false);
       return;
     }
 
@@ -39,13 +50,23 @@ export function useHandTracking(options: HandTrackingOptions) {
     let landmarker: HandLandmarkerLike | null = null;
     let frame = 0;
     let lastVideoTime = -1;
-    let stable: GestureName = 'none';
-    let stableCount = 0;
-    let armed = true;
-    let palmX = 0;
-    let palmY = 0;
+
+    // smoothing state
+    let sx = 0;
+    let sy = 0;
     let hasPalm = false;
-    let lastPalmAction: GestureName = 'none';
+
+    // pose state machine
+    let candidate: GestureName = 'none';
+    let candidateSince = 0;
+    let stablePose: GestureName = 'none';
+    let pinchArmed = true;
+    let fistArmed = true;
+    let spreadArmed = true;
+    let pinchStart = 0;
+    let fistStart = 0;
+    let spreadStart = 0;
+    let lastPoseSent: HandPose = 'none';
 
     const video = options.video;
     if (!video) {
@@ -96,19 +117,27 @@ export function useHandTracking(options: HandTrackingOptions) {
           landmarker.close();
           return;
         }
-        setStatus('手势交互已开启 · 画面仅在本地处理');
+        setStatus('手势模式 · 画面仅在本地处理');
       } catch (caught) {
         const name = caught instanceof DOMException ? caught.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          setError('相机权限被拒绝。你仍可以用鼠标或触控浏览地球与相册。');
+          setError('相机权限被拒绝，仍可用触控或鼠标浏览。');
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-          setError('没有检测到摄像头。鼠标与触控仍然可用。');
+          setError('没有检测到摄像头，仍可用触控或鼠标浏览。');
         } else {
-          setError('暂时无法开启手势交互。鼠标与触控仍然可用。');
+          setError('暂时无法开启手势，仍可用触控或鼠标浏览。');
         }
         setStatus('手势交互不可用');
         return;
       }
+
+      const sendPose = (pose: HandPose) => {
+        if (pose !== lastPoseSent) {
+          lastPoseSent = pose;
+          setGesture(pose);
+          optionsRef.current.onPose?.(pose);
+        }
+      };
 
       const loop = () => {
         if (cancelled || !landmarker || !video) return;
@@ -117,61 +146,88 @@ export function useHandTracking(options: HandTrackingOptions) {
         lastVideoTime = video.currentTime;
         const result = landmarker.detectForVideo(video, performance.now());
         const landmarks = result.landmarks[0];
+        const now = performance.now();
         if (!landmarks) {
-          stable = 'none';
-          stableCount = 0;
           hasPalm = false;
-          armed = true;
-          setGesture('none');
-          if (lastPalmAction === 'open') optionsRef.current.onOpenPalm(false);
-          lastPalmAction = 'none';
+          stablePose = 'none';
+          candidate = 'none';
+          pinchArmed = true;
+          fistArmed = true;
+          spreadArmed = true;
+          sendPose('none');
           return;
         }
 
-        const next = classifyGesture(landmarks);
-        if (next === stable) stableCount += 1;
-        else {
-          stable = next;
-          stableCount = 1;
+        const raw = classifyGesture(landmarks);
+        if (raw !== candidate) {
+          candidate = raw;
+          candidateSince = now;
         }
-        const needed = next === 'pinch' || next === 'fist' ? 4 : 2;
-        const current = stableCount >= needed ? stable : 'move';
-        setGesture(current);
+        // small hysteresis: require ~80ms of consistent classification
+        if (now - candidateSince > 80) stablePose = candidate;
 
+        // EMA smoothing of palm center (landmark 9), mirrored
         const palm = landmarks[9];
-        const mirroredX = 1 - palm.x;
+        const mx = 1 - palm.x;
+        const my = palm.y;
         if (!hasPalm) {
-          palmX = mirroredX;
-          palmY = palm.y;
+          sx = mx;
+          sy = my;
           hasPalm = true;
         }
-        const dx = mirroredX - palmX;
-        const dy = palm.y - palmY;
-        palmX += dx * 0.45;
-        palmY += dy * 0.45;
+        const px = sx;
+        const py = sy;
+        sx += (mx - sx) * EMA_ALPHA;
+        sy += (my - sy) * EMA_ALPHA;
+        let dx = sx - px;
+        let dy = sy - py;
+        if (Math.abs(dx) < DEADZONE) dx = 0;
+        if (Math.abs(dy) < DEADZONE) dy = 0;
 
-        if (current === 'open') {
-          if (lastPalmAction !== 'open') optionsRef.current.onOpenPalm(true);
-          lastPalmAction = 'open';
-          armed = true;
-          return;
-        }
-        if (lastPalmAction === 'open') optionsRef.current.onOpenPalm(false);
-
-        if (current === 'pinch' || current === 'fist') {
-          if (armed) {
-            armed = false;
-            if (current === 'pinch') optionsRef.current.onPinch();
-            else optionsRef.current.onFist();
+        if (stablePose === 'pinch') {
+          if (pinchStart === 0) pinchStart = now;
+          fistStart = 0;
+          spreadStart = 0;
+          sendPose('pinch');
+          if (pinchArmed && now - pinchStart >= DWELL_MS) {
+            pinchArmed = false;
+            optionsRef.current.onPinch();
           }
-          lastPalmAction = current;
           return;
         }
+        pinchStart = 0;
+        pinchArmed = true;
 
-        armed = true;
-        lastPalmAction = 'move';
-        if (Math.hypot(dx, dy) > 0.002) {
-          optionsRef.current.onMove(dx * 3.4, dy * 2.6);
+        if (stablePose === 'fist') {
+          if (fistStart === 0) fistStart = now;
+          spreadStart = 0;
+          sendPose('fist');
+          if (fistArmed && now - fistStart >= DWELL_MS) {
+            fistArmed = false;
+            optionsRef.current.onFist();
+          }
+          return;
+        }
+        fistStart = 0;
+        fistArmed = true;
+
+        if (stablePose === 'open') {
+          if (spreadStart === 0) spreadStart = now;
+          sendPose('spread');
+          if (spreadArmed && now - spreadStart >= SPREAD_DWELL_MS) {
+            spreadArmed = false;
+            optionsRef.current.onSpread();
+          }
+          // allow gentle rotation while spreading
+          if (dx !== 0 || dy !== 0) optionsRef.current.onMove(dx * 2.2, dy * 1.8);
+          return;
+        }
+        spreadStart = 0;
+        spreadArmed = true;
+
+        sendPose('move');
+        if (dx !== 0 || dy !== 0) {
+          optionsRef.current.onMove(dx * 3.6, dy * 2.8);
         }
       };
 
@@ -183,7 +239,6 @@ export function useHandTracking(options: HandTrackingOptions) {
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
-      optionsRef.current.onOpenPalm(false);
       landmarker?.close();
       stream?.getTracks().forEach((track) => track.stop());
       if (video) video.srcObject = null;
