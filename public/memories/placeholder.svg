@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-label="新的足迹">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="#6a3a52"/>
+      <stop offset="55%" stop-color="#241428"/>
+      <stop offset="100%" stop-color="#0c0718"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#glow)"/>
+  <circle cx="640" cy="330" r="78" fill="none" stroke="#f0c7b0" stroke-width="2" opacity="0.7"/>
+  <path d="M640 268 L656 318 L708 318 L666 348 L682 398 L640 368 L598 398 L614 348 L572 318 L624 318 Z" fill="#ffe7d2"/>
+  <text x="640" y="470" text-anchor="middle" fill="#f6e4d6" font-size="42" font-family="serif">新的足迹</text>
+</svg>
