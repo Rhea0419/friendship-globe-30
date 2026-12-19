@@ -82,6 +82,9 @@ export async function loadSettings(): Promise<AlbumSettings> {
     title: value.title || DEFAULT_SETTINGS.title,
     subtitle: value.subtitle || DEFAULT_SETTINGS.subtitle,
     tagline: value.tagline || DEFAULT_SETTINGS.tagline,
+    letterTo: value.letterTo || DEFAULT_SETTINGS.letterTo,
+    letterBody: value.letterBody || DEFAULT_SETTINGS.letterBody,
+    letterSign: value.letterSign || DEFAULT_SETTINGS.letterSign,
   };
 }
 

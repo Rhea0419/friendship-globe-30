@@ -27,12 +27,18 @@ export type AlbumSettings = {
   title: string;
   subtitle: string;
   tagline: string;
+  letterTo: string;
+  letterBody: string;
+  letterSign: string;
 };
 
 export const DEFAULT_SETTINGS: AlbumSettings = {
   title: '三十年 · 我们的世界足迹',
   subtitle: '30TH FRIENDSHIP ANNIVERSARY · 1996 — 2026',
   tagline: '愿下个三十年，依然和你一起看遍世界星光',
+  letterTo: '致 我最亲爱的你',
+  letterBody: '三十年，一万多个日夜。\n从 1996 年的北京出发，我们一起走过山海、穿过四季。\n这颗星球很大，因为有你，每一站都闪闪发光。\n愿下个三十年，我们继续并肩看世界。',
+  letterSign: '永远的闺蜜 · 1996 — 2026',
 };
 
 export const CITY_PRESETS = [

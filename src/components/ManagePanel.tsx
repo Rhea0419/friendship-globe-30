@@ -23,6 +23,7 @@ type ManagePanelProps = {
   onUploadAudio: (file: File) => void;
   onAddMemory: (input: NewMemoryInput) => Promise<void>;
   onDeleteMemory: (memory: Memory) => void;
+  onReplayLetter?: () => void;
 };
 
 export function ManagePanel({
@@ -36,6 +37,7 @@ export function ManagePanel({
   onUploadAudio,
   onAddMemory,
   onDeleteMemory,
+  onReplayLetter,
 }: ManagePanelProps) {
   const [city, setCity] = useState('');
   const [country, setCountry] = useState('');
@@ -120,6 +122,31 @@ export function ManagePanel({
             onChange={(event) => onSettings({ ...settings, tagline: event.target.value })}
           />
         </label>
+      </section>
+
+      <section>
+        <h3>开场信件</h3>
+        <label>
+          称呼
+          <input value={settings.letterTo} onChange={(event) => onSettings({ ...settings, letterTo: event.target.value })} />
+        </label>
+        <label>
+          信的内容
+          <textarea
+            rows={5}
+            value={settings.letterBody}
+            onChange={(event) => onSettings({ ...settings, letterBody: event.target.value })}
+          />
+        </label>
+        <label>
+          落款
+          <input value={settings.letterSign} onChange={(event) => onSettings({ ...settings, letterSign: event.target.value })} />
+        </label>
+        {onReplayLetter && (
+          <button className="panel-button" type="button" onClick={onReplayLetter}>
+            重新播放开场信
+          </button>
+        )}
       </section>
 
       <section>
