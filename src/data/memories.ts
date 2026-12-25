@@ -225,6 +225,7 @@ export const SAMPLE_MEMORIES: Memory[] = [
       { id: 'pos-1', type: 'image', src: publicUrl('memories/positano-2025-01.jpg'), alt: '波西塔诺黄色菲亚特旁的合影' },
       { id: 'pos-2', type: 'image', src: publicUrl('memories/positano-2025-02.jpg'), alt: '波西塔诺黄色菲亚特旁的另一种姿势' },
       { id: 'pos-3', type: 'image', src: publicUrl('memories/positano-2025-03.jpg'), alt: '波西塔诺海边与帆船' },
+      { id: 'pos-4', type: 'image', src: publicUrl('memories/positano-2025-04.jpg'), alt: '波西塔诺海边格子裙合影' },
     ],
   },
   {
@@ -279,6 +280,19 @@ export const SAMPLE_MEMORIES: Memory[] = [
     caption: '西西里的海边。',
     media: [
       { id: 'sic-1', type: 'image', src: publicUrl('memories/sicily-beach.jpg'), alt: '西西里海边' },
+    ],
+  },
+  {
+    id: 'south-italy',
+    city: '意大利南部',
+    country: '意大利',
+    year: 0,
+    date: '',
+    lat: 40.64,
+    lng: 15.80,
+    caption: '意大利南部的海边栏杆前。',
+    media: [
+      { id: 'si-1', type: 'image', src: publicUrl('memories/south-italy-railing.jpg'), alt: '意大利南部海边栏杆前的合影' },
     ],
   },
   {
