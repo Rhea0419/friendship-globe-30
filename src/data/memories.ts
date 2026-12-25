@@ -59,12 +59,16 @@ export const SAMPLE_MEMORIES: Memory[] = [
     id: 'beijing-1996',
     city: '北京',
     country: '中国',
-    year: 1996,
-    date: '1996.10.02',
+    year: 0,
+    date: '',
     lat: 39.9042,
     lng: 116.4074,
-    caption: '那年秋天的风里，我们第一次把对方的名字，轻轻放进了往后的岁月。',
+    caption: '北京。2018 年 8 月的室内合影，2024 年冬天的一师附小，还有那年秋天的故宫与胡同。',
     media: [
+      { id: 'bj18-1', type: 'image', src: publicUrl('memories/beijing-2018.jpg'), alt: '北京室内市场合影' },
+      { id: 'bj24-1', type: 'image', src: publicUrl('memories/beijing-2024-01.jpg'), alt: '北京冬日街头' },
+      { id: 'bj24-2', type: 'image', src: publicUrl('memories/beijing-2024-02.jpg'), alt: '北京一师附小门口' },
+      { id: 'bj24-3', type: 'image', src: publicUrl('memories/beijing-2024-03.jpg'), alt: '北京冬日合影' },
       { id: 'bj-1', type: 'image', src: publicUrl('memories/beijing-palace.jpg'), alt: '北京故宫暮色' },
       { id: 'bj-2', type: 'image', src: publicUrl('memories/beijing-hutong.jpg'), alt: '北京胡同灯笼' },
       {
@@ -301,21 +305,6 @@ export const SAMPLE_MEMORIES: Memory[] = [
     ],
   },
   {
-    id: 'beijing-2024',
-    city: '北京',
-    country: '中国',
-    year: 2024,
-    date: '2024.01.02',
-    lat: 39.9042,
-    lng: 116.4074,
-    caption: '2024 年冬天，北京一师附小。',
-    media: [
-      { id: 'bj24-1', type: 'image', src: publicUrl('memories/beijing-2024-01.jpg'), alt: '北京冬日街头' },
-      { id: 'bj24-2', type: 'image', src: publicUrl('memories/beijing-2024-02.jpg'), alt: '北京一师附小门口' },
-      { id: 'bj24-3', type: 'image', src: publicUrl('memories/beijing-2024-03.jpg'), alt: '北京冬日合影' },
-    ],
-  },
-  {
     id: 'austria-ski-2017',
     city: '奥地利',
     country: '奥地利',
@@ -327,19 +316,6 @@ export const SAMPLE_MEMORIES: Memory[] = [
     media: [
       { id: 'ski-1', type: 'image', src: publicUrl('memories/austria-ski-2017-01.jpg'), alt: '奥地利雪场合影' },
       { id: 'ski-2', type: 'image', src: publicUrl('memories/austria-ski-2017-02.jpg'), alt: '奥地利滑雪场合影' },
-    ],
-  },
-  {
-    id: 'beijing-2018',
-    city: '北京',
-    country: '中国',
-    year: 2018,
-    date: '2018.08.10',
-    lat: 39.9042,
-    lng: 116.4074,
-    caption: '2018 年 8 月，北京。',
-    media: [
-      { id: 'bj18-1', type: 'image', src: publicUrl('memories/beijing-2018.jpg'), alt: '北京室内市场合影' },
     ],
   },
   {
