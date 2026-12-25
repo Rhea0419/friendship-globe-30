@@ -1354,7 +1354,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       ring.lookAt(local.clone().multiplyScalar(2));
 
       const hit = new THREE.Mesh(
-        new THREE.SphereGeometry(0.07, 12, 12),
+        new THREE.SphereGeometry(0.12, 12, 12),
         new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
       );
       hit.position.copy(local);
@@ -1365,6 +1365,12 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       labelEl.innerHTML = `<span class="pin-city"></span><span class="pin-year"></span>`;
       const cityEl = labelEl.querySelector('.pin-city');
       const yearEl = labelEl.querySelector('.pin-year');
+      labelEl.dataset.memoryId = memory.id;
+      labelEl.addEventListener('pointerup', (event) => {
+        event.stopPropagation();
+        if (revealPending || cityId) return;
+        options.onSelect(memory.id);
+      });
       if (cityEl) cityEl.textContent = memory.city;
       if (yearEl) yearEl.textContent = memory.year ? String(memory.year) : '';
       const label = new CSS2DObject(labelEl);
@@ -1511,7 +1517,41 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const facing = world.clone().sub(globe.position).normalize().dot(cameraDirection());
       return facing > 0.05;
     });
-    return hit ? String(hit.object.userData.memoryId) : null;
+    if (hit) return String(hit.object.userData.memoryId);
+
+    // Labels are drawn by CSS2D, which centres them on a point slightly outside the pin.
+    // On a phone the visible name can sit below the small hit sphere, so a tap on the
+    // label or just beside the star should still open that memory.
+    let bestLabel: { id: string; d: number } | null = null;
+    for (const marker of markers) {
+      if (marker.reveal <= 0 || marker.labelEl.style.opacity === '0') continue;
+      const rect = marker.labelEl.getBoundingClientRect();
+      const pad = 8;
+      if (
+        event.clientX < rect.left - pad ||
+        event.clientX > rect.right + pad ||
+        event.clientY < rect.top - pad ||
+        event.clientY > rect.bottom + pad
+      ) continue;
+      const d = Math.hypot(event.clientX - (rect.left + rect.right) / 2, event.clientY - (rect.top + rect.bottom) / 2);
+      if (!bestLabel || d < bestLabel.d) bestLabel = { id: marker.id, d };
+    }
+    if (bestLabel) return bestLabel.id;
+
+    const rect = renderer.domElement.getBoundingClientRect();
+    let best: { id: string; d: number } | null = null;
+    for (const marker of markers) {
+      if (marker.reveal <= 0 || !marker.star.visible) continue;
+      const world = marker.local.clone().applyQuaternion(globe.quaternion).add(globe.position);
+      const facing = world.clone().sub(globe.position).normalize().dot(cameraDirection());
+      if (facing < 0.08) continue;
+      const projected = world.clone().project(camera);
+      const x = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
+      const y = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
+      const d = Math.hypot(event.clientX - x, event.clientY - y);
+      if (d <= 42 && (!best || d < best.d)) best = { id: marker.id, d };
+    }
+    return best ? best.id : null;
   }
 
   const activePointers = new Map<number, { x: number; y: number }>();
@@ -1974,7 +2014,9 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     markers.forEach((marker) => {
       const world = marker.local.clone().applyQuaternion(globe.quaternion);
       const facing = world.normalize().dot(facingDir);
-      marker.labelEl.style.opacity = visibleLabels.has(marker.id) ? '1' : '0';
+      const labelVisible = visibleLabels.has(marker.id);
+      marker.labelEl.style.opacity = labelVisible ? '1' : '0';
+      marker.labelEl.style.pointerEvents = labelVisible && !cityId ? 'auto' : 'none';
       marker.star.visible = facing > -0.05 && marker.reveal > 0;
       marker.ring.visible = facing > -0.02 && marker.reveal > 0;
       marker.ignite = Math.max(0, marker.ignite - dt * 1.1);
@@ -2457,8 +2499,17 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       inertiaPitch = 0;
     },
     getCountryMemoryId(country) {
-      const found = memories.find((m) => findCountryName(m) === country);
-      return found ? found.id : null;
+      const inCountry = memories.filter((m) => findCountryName(m) === country);
+      if (inCountry.length === 0) return null;
+      if (countryFocusMemory && inCountry.some((m) => m.id === countryFocusMemory)) return countryFocusMemory;
+      const hit = screenCenterHit();
+      if (!hit) return inCountry[0].id;
+      const local = hit.clone().sub(globe.position).applyQuaternion(globe.quaternion.clone().invert()).normalize();
+      return inCountry.reduce((best, m) => {
+        const d = latLngToVector3(m.lat, m.lng, 1).distanceTo(local);
+        const bd = latLngToVector3(best.lat, best.lng, 1).distanceTo(local);
+        return d < bd ? m : best;
+      }, inCountry[0]).id;
     },
     setIdleSpinSuppressed(suppressed) {
       idleSpinSuppressed = suppressed;

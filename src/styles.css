@@ -287,6 +287,8 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 
 /* ---------- Pin labels ---------- */
 .pin-label {
+  pointer-events: none;
+  cursor: pointer;
   transform: translate(-50%, -140%);
   padding: 4px 10px;
   border-radius: 999px;
