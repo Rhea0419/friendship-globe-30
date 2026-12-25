@@ -1366,7 +1366,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const cityEl = labelEl.querySelector('.pin-city');
       const yearEl = labelEl.querySelector('.pin-year');
       if (cityEl) cityEl.textContent = memory.city;
-      if (yearEl) yearEl.textContent = String(memory.year);
+      if (yearEl) yearEl.textContent = memory.year ? String(memory.year) : '';
       const label = new CSS2DObject(labelEl);
       label.position.copy(local.clone().multiplyScalar(1.08));
 

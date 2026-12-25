@@ -244,8 +244,152 @@ export const SAMPLE_MEMORIES: Memory[] = [
       },
     ],
   },
+  {
+    id: 'salzburg-2019',
+    city: '萨尔茨堡',
+    country: '奥地利',
+    year: 2019,
+    date: '2019.09.28',
+    lat: 47.7988,
+    lng: 13.0461,
+    caption: '2019 年 9 月，萨尔茨堡老城。',
+    media: [
+      { id: 'salzburg-1', type: 'image', src: publicUrl('memories/salzburg-2019-01.jpg'), alt: '萨尔茨堡老城，绿色洋葱顶教堂与城堡山' },
+      { id: 'salzburg-2', type: 'image', src: publicUrl('memories/salzburg-2019-02.jpg'), alt: '萨尔茨堡高处俯瞰城区与山谷' },
+      { id: 'salzburg-3', type: 'image', src: publicUrl('memories/salzburg-2019-03.jpg'), alt: '萨尔茨堡主教座堂广场' },
+    ],
+  },
+  {
+    id: 'sankt-gilgen-2019',
+    city: '圣吉尔根',
+    country: '奥地利',
+    year: 2019,
+    date: '2019.09.29',
+    lat: 47.7655,
+    lng: 13.3681,
+    caption: '2019 年 9 月，圣吉尔根的湖边。',
+    media: [
+      { id: 'gilgen-1', type: 'image', src: publicUrl('memories/gilgen-2019-01.jpg'), alt: '湖边黄外套合影' },
+      { id: 'gilgen-2', type: 'image', src: publicUrl('memories/gilgen-2019-02.jpg'), alt: '圣吉尔根湖边码头与帆船' },
+      { id: 'gilgen-3', type: 'image', src: publicUrl('memories/gilgen-2019-03.jpg'), alt: '湖边黄外套合影' },
+    ],
+  },
+  {
+    id: 'budapest-2019',
+    city: '布达佩斯',
+    country: '匈牙利',
+    year: 2019,
+    date: '2019.10.01',
+    lat: 47.5021,
+    lng: 19.0349,
+    caption: '2019 年 10 月，布达佩斯渔人堡。',
+    media: [
+      { id: 'budapest-1', type: 'image', src: publicUrl('memories/budapest-2019.jpg'), alt: '布达佩斯渔人堡前的合影' },
+    ],
+  },
+  {
+    id: 'wiener-neustadt-2019',
+    city: '维也纳新城',
+    country: '奥地利',
+    year: 2019,
+    date: '2019.10.04',
+    lat: 47.8447,
+    lng: 16.2568,
+    caption: '2019 年 10 月，维也纳新城。',
+    media: [
+      { id: 'wn-1', type: 'image', src: publicUrl('memories/wiener-neustadt-2019.jpg'), alt: '维也纳新城直升机机库合影' },
+    ],
+  },
+  {
+    id: 'beijing-2024',
+    city: '北京',
+    country: '中国',
+    year: 2024,
+    date: '2024.01.02',
+    lat: 39.9042,
+    lng: 116.4074,
+    caption: '2024 年冬天，北京一师附小。',
+    media: [
+      { id: 'bj24-1', type: 'image', src: publicUrl('memories/beijing-2024-01.jpg'), alt: '北京冬日街头' },
+      { id: 'bj24-2', type: 'image', src: publicUrl('memories/beijing-2024-02.jpg'), alt: '北京一师附小门口' },
+      { id: 'bj24-3', type: 'image', src: publicUrl('memories/beijing-2024-03.jpg'), alt: '北京冬日合影' },
+    ],
+  },
+  {
+    id: 'austria-ski-2017',
+    city: '奥地利',
+    country: '奥地利',
+    year: 2017,
+    date: '2017.01.21',
+    lat: 47.5162,
+    lng: 14.5501,
+    caption: '2017 年 1 月，奥地利的雪场。',
+    media: [
+      { id: 'ski-1', type: 'image', src: publicUrl('memories/austria-ski-2017-01.jpg'), alt: '奥地利雪场合影' },
+      { id: 'ski-2', type: 'image', src: publicUrl('memories/austria-ski-2017-02.jpg'), alt: '奥地利滑雪场合影' },
+    ],
+  },
+  {
+    id: 'beijing-2018',
+    city: '北京',
+    country: '中国',
+    year: 2018,
+    date: '2018.08.10',
+    lat: 39.9042,
+    lng: 116.4074,
+    caption: '2018 年 8 月，北京。',
+    media: [
+      { id: 'bj18-1', type: 'image', src: publicUrl('memories/beijing-2018.jpg'), alt: '北京室内市场合影' },
+    ],
+  },
+  {
+    id: 'spain-seafood',
+    city: '西班牙',
+    country: '西班牙',
+    year: 0,
+    date: '',
+    lat: 40.4637,
+    lng: -3.7492,
+    caption: '西班牙的海鲜餐厅。',
+    media: [
+      { id: 'spain-1', type: 'image', src: publicUrl('memories/spain-seafood-01.jpg'), alt: '西班牙海鲜餐厅' },
+      { id: 'spain-2', type: 'image', src: publicUrl('memories/spain-seafood-02.jpg'), alt: '西班牙海鲜拼贴' },
+    ],
+  },
+  {
+    id: 'germany-lake',
+    city: '德国',
+    country: '德国',
+    year: 0,
+    date: '',
+    lat: 51.1657,
+    lng: 10.4515,
+    caption: '德国的冬天湖边。',
+    media: [
+      { id: 'de-1', type: 'image', src: publicUrl('memories/germany-lake.jpg'), alt: '德国冬天湖边' },
+    ],
+  },
+  {
+    id: 'tenerife-2024',
+    city: '特内里费',
+    country: '西班牙',
+    year: 2024,
+    date: '2024.02.11',
+    lat: 28.2916,
+    lng: -16.6291,
+    caption: '2024 年 2 月，特内里费岛。',
+    media: [
+      { id: 'tf-1', type: 'image', src: publicUrl('memories/tenerife-01.jpg'), alt: '特内里费红褐色岩壁前' },
+      { id: 'tf-2', type: 'image', src: publicUrl('memories/tenerife-02.jpg'), alt: '特内里费红褐色岩壁' },
+      { id: 'tf-3', type: 'image', src: publicUrl('memories/tenerife-03.jpg'), alt: '特内里费层状岩壁合影' },
+    ],
+  },
 ];
 
 export function sortMemories(memories: Memory[]): Memory[] {
-  return [...memories].sort((a, b) => a.year - b.year || a.date.localeCompare(b.date));
+  return [...memories].sort((a, b) => {
+    const ay = a.year || 9999;
+    const by = b.year || 9999;
+    return ay - by || a.date.localeCompare(b.date);
+  });
 }

@@ -236,7 +236,7 @@ export function ManagePanel({
             {customMemories.map((memory) => (
               <li key={memory.id}>
                 <span>
-                  {memory.city} · {memory.year}
+                  {memory.city}{memory.year ? ' · ' + memory.year : ''}
                 </span>
                 <button onClick={() => onDeleteMemory(memory)}>删除</button>
               </li>

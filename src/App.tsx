@@ -525,7 +525,7 @@ export default function App() {
             }}
           >
             <strong>{memory.city}</strong>
-            <span>{memory.year}</span>
+            <span>{memory.year || ""}</span>
           </button>
         ))}
       </nav>

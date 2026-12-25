@@ -116,10 +116,10 @@ export function MemoryLightbox({
         </div>
         <div className="lightbox-copy">
           <p className="eyebrow">
-            {memory.country} · {memory.date}
+            {memory.date ? memory.country + ' · ' + memory.date : memory.country}
           </p>
           <h2>{memory.city}</h2>
-          <p className="lightbox-year">{memory.year}</p>
+          {memory.year ? <p className="lightbox-year">{memory.year}</p> : null}
           <p className="lightbox-caption">{memory.caption}</p>
           <div className="lightbox-nav">
             <button onClick={onPrev}>上一站</button>
