@@ -713,7 +713,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   // outlines of every region that has photos, always visible in overview so footprints can be found while rotating
   const photoOutlineRoot = new THREE.Group();
   globe.add(photoOutlineRoot);
-  let photoOutlineLines: Array<{ line: THREE.LineLoop; country: string; base: number; glow: boolean }> = [];
+  let photoOutlineLines: Array<{ line: Line2; country: string; base: number; glow: boolean }> = [];
   let photoOutlineCountries: string[] = [];
   let outlineLines: Line2[] = [];
   let outlineTarget = 0;
@@ -1483,18 +1483,20 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           opacity,
           linewidth,
           depthWrite: false,
-          blending: THREE.AdditiveBlending,
+          blending: THREE.NormalBlending,
         });
         material.resolution.set(width, height);
         const line = new Line2(geometry, material);
         line.frustumCulled = false;
+        line.renderOrder = 2;
         line.userData.baseOpacity = opacity;
         return line;
       };
-      const tube = makeRoute(0.8, 0.42);
+      // Normal blending keeps overlapping European legs from adding up into a white scribble.
+      const tube = makeRoute(0.7, 0.28);
       arcRoot.add(tube);
 
-      const glow = makeRoute(2.2, 0.08);
+      const glow = makeRoute(1.6, 0.05);
       arcRoot.add(glow);
 
       const pulse = new THREE.Mesh(
@@ -1932,34 +1934,73 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     photoOutlineLines = [];
     photoOutlineCountries = [];
     if (!countryRings) return;
+    const width = host.clientWidth || window.innerWidth;
+    const height = host.clientHeight || window.innerHeight;
     const countries: string[] = [];
     photoMemories().forEach((m) => {
       const name = findCountryName(m);
       if (name && !countries.includes(name)) countries.push(name);
     });
     photoOutlineCountries = countries;
+    const ringSpan = (ring: Array<[number, number]>) => {
+      let minLng = 180;
+      let maxLng = -180;
+      let minLat = 90;
+      let maxLat = -90;
+      ring.forEach(([lng, lat]) => {
+        minLng = Math.min(minLng, lng);
+        maxLng = Math.max(maxLng, lng);
+        minLat = Math.min(minLat, lat);
+        maxLat = Math.max(maxLat, lat);
+      });
+      return {
+        span: Math.max(maxLng - minLng, maxLat - minLat),
+        cx: (minLng + maxLng) / 2,
+        cy: (minLat + maxLat) / 2,
+      };
+    };
     countries.forEach((name) => {
-      (countryRings as CountryRings)[name]?.forEach((poly) => {
+      const polys = (countryRings as CountryRings)[name] ?? [];
+      let largest = 0;
+      polys.forEach((poly) => {
+        if (poly[0]) largest = Math.max(largest, ringSpan(poly[0]).span);
+      });
+      polys.forEach((poly) => {
         poly.forEach((ring) => {
           if (ring.length < 3) return;
+          const info = ringSpan(ring);
+          const canary = info.cx < -12 && info.cy < 31 && info.cy > 26;
+          const main = info.span >= largest * 0.98;
+          // Drop speck-sized islands that only read as boxes, but keep each country's main outline,
+          // the Canary Islands (Tenerife) and islands large enough to read as a border.
+          if (!main && !canary && info.span < 0.7) return;
+          if (canary && info.span < 0.35) return;
           const positions: number[] = [];
           ring.forEach(([lng, lat]) => {
-            const v = latLngToVector3(lat, lng, EARTH_RADIUS * 1.006);
+            const v = latLngToVector3(lat, lng, EARTH_RADIUS * 1.008);
             positions.push(v.x, v.y, v.z);
           });
-          const geometry = new THREE.BufferGeometry();
-          geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-          const material = new THREE.LineBasicMaterial({
-            color: new THREE.Color('#f6d48a').getHex(),
+          const first = latLngToVector3(ring[0][1], ring[0][0], EARTH_RADIUS * 1.008);
+          positions.push(first.x, first.y, first.z);
+          const geometry = new LineGeometry();
+          geometry.setPositions(positions);
+          const material = new LineMaterial({
+            color: new THREE.Color('#ffe08a').getHex(),
             transparent: true,
-            opacity: 0.95,
+            opacity: 1,
+            linewidth: 1.7,
             depthWrite: false,
+            depthTest: true,
+            blending: THREE.NormalBlending,
           });
-          const line = new THREE.LineLoop(geometry, material);
+          material.resolution.set(width, height);
+          const line = new Line2(geometry, material);
           line.frustumCulled = false;
-          line.renderOrder = 5;
+          // Routes are lifted above the surface and use additive blending, so they paint over
+          // country edges unless the photo borders are drawn afterwards.
+          line.renderOrder = 20;
           photoOutlineRoot.add(line);
-          photoOutlineLines.push({ line, country: name, base: 0.95, glow: false });
+          photoOutlineLines.push({ line, country: name, base: 1, glow: false });
         });
       });
     });
@@ -2388,7 +2429,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         const focused = focusCountry !== null && item.country === focusCountry;
         const dim = cityId ? 0.55 : 1;
         const target = (focused ? 1 : 0.78) * dim;
-        (item.line.material as THREE.LineBasicMaterial).opacity += (target - (item.line.material as THREE.LineBasicMaterial).opacity) * (1 - Math.exp(-dt * 4));
+        (item.line.material as LineMaterial).opacity += (target - (item.line.material as LineMaterial).opacity) * (1 - Math.exp(-dt * 4));
         item.line.visible = overviewVisible;
       });
     }
@@ -2714,7 +2755,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
             }
           }
         }
-        return { index, left, right, top, bottom };
+  return { index, left, right, top, bottom };
       });
     },
     zoomBy(delta) {
