@@ -71,6 +71,40 @@ async function withStore<T>(
   });
 }
 
+const LEGACY_LETTER = {
+  letterTo: '致 我最亲爱的你',
+  letterBody:
+    '三十年，一万多个日夜。\n从 1996 年的北京出发，我们一起走过山海、穿过四季。\n这颗星球很大，因为有你，每一站都闪闪发光。\n愿下个三十年，我们继续并肩看世界。',
+  letterSign: '永远的闺蜜 · 1996 — 2026',
+};
+
+function sameText(a: string | undefined, b: string) {
+  return (a || '').replace(/\r\n/g, '\n').trim() === b;
+}
+
+/** Visitors who opened the album before this letter was added have the old default saved. */
+function resolveLetter(value: Partial<AlbumSettings>) {
+  const to = value.letterTo || '';
+  const body = value.letterBody || '';
+  const sign = value.letterSign || '';
+  const untouched =
+    (!to || sameText(to, LEGACY_LETTER.letterTo) || sameText(to, DEFAULT_SETTINGS.letterTo)) &&
+    (!body || sameText(body, LEGACY_LETTER.letterBody) || sameText(body, DEFAULT_SETTINGS.letterBody)) &&
+    (!sign || sameText(sign, LEGACY_LETTER.letterSign) || sameText(sign, DEFAULT_SETTINGS.letterSign));
+  if (untouched) {
+    return {
+      letterTo: DEFAULT_SETTINGS.letterTo,
+      letterBody: DEFAULT_SETTINGS.letterBody,
+      letterSign: DEFAULT_SETTINGS.letterSign,
+    };
+  }
+  return {
+    letterTo: to || DEFAULT_SETTINGS.letterTo,
+    letterBody: body || DEFAULT_SETTINGS.letterBody,
+    letterSign: sign || DEFAULT_SETTINGS.letterSign,
+  };
+}
+
 export async function loadSettings(): Promise<AlbumSettings> {
   const db = await openDb();
   const tx = db.transaction('settings', 'readonly');
@@ -78,13 +112,14 @@ export async function loadSettings(): Promise<AlbumSettings> {
   db.close();
   if (!record) return { ...DEFAULT_SETTINGS };
   const value = record as AlbumSettings & { id: string };
+  const letter = resolveLetter(value);
   return {
     title: value.title || DEFAULT_SETTINGS.title,
     subtitle: value.subtitle || DEFAULT_SETTINGS.subtitle,
     tagline: value.tagline || DEFAULT_SETTINGS.tagline,
-    letterTo: value.letterTo || DEFAULT_SETTINGS.letterTo,
-    letterBody: value.letterBody || DEFAULT_SETTINGS.letterBody,
-    letterSign: value.letterSign || DEFAULT_SETTINGS.letterSign,
+    letterTo: letter.letterTo,
+    letterBody: letter.letterBody,
+    letterSign: letter.letterSign,
   };
 }
 

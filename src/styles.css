@@ -690,12 +690,12 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   position: absolute;
   left: 0;
   right: 0;
-  top: 24%;
+  top: 22%;
   z-index: 5;
   text-align: center;
-  font-family: var(--serif);
-  font-size: clamp(18px, 4.6vw, 22px);
-  letter-spacing: 0.3em;
+  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-size: clamp(26px, 7vw, 34px);
+  letter-spacing: 0.08em;
   color: #4a3a22;
   transition: opacity 300ms ease;
 }
@@ -765,7 +765,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 
 .letter-sheet-line {
-  font-family: var(--serif);
+  font-family: "Long Cang Letter", "Long Cang", cursive;
   font-size: clamp(11px, 3vw, 13px);
   line-height: 1.7;
   letter-spacing: 0.04em;
@@ -774,7 +774,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .letter-sheet-sign {
   margin-top: auto;
   align-self: flex-end;
-  font-family: var(--serif);
+  font-family: "Long Cang Letter", "Long Cang", cursive;
   font-size: 11px;
   letter-spacing: 0.1em;
   color: #7a5e30;
@@ -1120,4 +1120,173 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   color: rgba(246, 236, 214, 0.72);
   font: inherit;
   font-size: 13px;
+}
+
+@font-face {
+  font-family: "Long Cang Letter";
+  src: url("./assets/fonts/long-cang-letter.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.letter-sheet-to {
+  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-weight: 400;
+}
+
+.phase-reading .letter-stage {
+  opacity: 0;
+  transform: scale(1.04);
+  filter: blur(8px);
+  pointer-events: none;
+}
+
+.letter-reader {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: calc(18px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));
+  animation: letterReaderIn 780ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes letterReaderIn {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.letter-reader-skip {
+  position: relative;
+  z-index: 3;
+  display: block;
+  margin: 0 0 10px auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 197, 130, 0.28);
+  background: rgba(6, 10, 20, 0.72);
+  color: rgba(248, 244, 236, 0.86);
+  letter-spacing: 0.28em;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.letter-paper {
+  position: relative;
+  width: min(430px, 100%);
+  margin: 0 auto;
+  padding: 28px 22px 26px;
+  color: #3a2c1c;
+  background:
+    radial-gradient(120% 80% at 0% 0%, rgba(255, 255, 255, 0.55), transparent 46%),
+    linear-gradient(180deg, #fbf6ec 0%, #f4ead8 100%);
+  border-radius: 3px;
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(168, 132, 72, 0.28);
+}
+
+.letter-paper::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1px solid rgba(184, 146, 78, 0.38);
+  pointer-events: none;
+}
+
+.letter-paper-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 4px 0 18px;
+}
+
+.letter-paper-rule {
+  width: 42px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(154, 115, 50, 0.75), transparent);
+}
+
+.letter-paper-mark {
+  font-family: var(--serif);
+  font-size: 11px;
+  letter-spacing: 0.28em;
+  color: #9a7332;
+}
+
+.letter-paper-to,
+.letter-paper-line,
+.letter-paper-sign {
+  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-weight: 400;
+  color: #3c2d1d;
+}
+
+.letter-paper-to {
+  margin: 0 0 14px;
+  font-size: 26px;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+}
+
+.letter-paper-line {
+  margin: 0 0 1.05em;
+  font-size: 20px;
+  line-height: 1.85;
+  letter-spacing: 0.02em;
+  text-indent: 2em;
+}
+
+.letter-paper-sign {
+  margin: 8px 4px 0 0;
+  text-align: right;
+  font-size: 24px;
+  line-height: 1.5;
+  color: #5c4324;
+}
+
+.letter-paper-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin-top: 26px;
+  padding-bottom: 6px;
+}
+
+.letter-paper-seal {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--serif);
+  font-size: 15px;
+  color: rgba(255, 240, 210, 0.94);
+  background: radial-gradient(circle at 35% 30%, #c9a15a, #9a7332 55%, #6e4f1e 100%);
+  box-shadow: 0 4px 10px rgba(40, 26, 8, 0.28), inset 0 0 0 2px rgba(255, 230, 180, 0.28);
+}
+
+.letter-enter {
+  border: 1px solid rgba(154, 115, 50, 0.45);
+  background: linear-gradient(180deg, #f7e7c4, #e4c48a);
+  color: #3d2c14;
+  border-radius: 999px;
+  padding: 11px 22px;
+  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  box-shadow: 0 8px 18px rgba(90, 64, 24, 0.16);
+}
+
+.letter-enter:active { transform: translateY(1px); }
+
+@media (max-width: 420px) {
+  .letter-paper { padding: 26px 18px 22px; }
+  .letter-paper-line { font-size: 19.5px; line-height: 1.82; }
+  .letter-paper-to { font-size: 25px; }
 }

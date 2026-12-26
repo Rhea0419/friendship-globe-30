@@ -363,25 +363,45 @@ export default function App() {
     };
   }, []);
 
+  const letterTimer = useRef<number | null>(null);
+
+  function clearLetterTimer() {
+    if (letterTimer.current != null) {
+      window.clearTimeout(letterTimer.current);
+      letterTimer.current = null;
+    }
+  }
+
   async function openLetter() {
     if (letterPhaseRef.current !== 'closed') return;
     setLetterPhase('opening');
     letterPhaseRef.current = 'opening';
     if (!musicOn) void setMusicPlaying(true).catch(() => undefined);
-    window.setTimeout(() => {
-      setLetterPhase('done');
-      letterPhaseRef.current = 'done';
-      void globeRef.current?.playReveal();
-    }, 1500);
+    clearLetterTimer();
+    letterTimer.current = window.setTimeout(() => {
+      letterTimer.current = null;
+      if (letterPhaseRef.current !== 'opening') return;
+      setLetterPhase('reading');
+      letterPhaseRef.current = 'reading';
+    }, 1600);
+  }
+
+  function enterFromLetter() {
+    clearLetterTimer();
+    setLetterPhase('done');
+    letterPhaseRef.current = 'done';
+    void globeRef.current?.playReveal();
   }
 
   function skipLetter() {
+    clearLetterTimer();
     setLetterPhase('done');
     letterPhaseRef.current = 'done';
     globeRef.current?.skipReveal();
   }
 
   function replayLetter() {
+    clearLetterTimer();
     stopTour();
     setLightboxId(null);
     setPanelOpen(false);
@@ -599,6 +619,7 @@ export default function App() {
         signature={settings.letterSign}
         onOpen={() => void openLetter()}
         onSkip={skipLetter}
+        onEnter={enterFromLetter}
       />
 
       {letterPhase === 'done' && (
