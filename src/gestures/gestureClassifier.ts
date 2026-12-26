@@ -35,6 +35,18 @@ export type ShapeFeatures = {
 const dist = (a: Landmark, b: Landmark) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
+/**
+ * MediaPipe normalizes x by the frame width and y by the frame height, so on a 4:3
+ * camera frame horizontal distances are shrunk relative to vertical ones. Gaps between
+ * neighbouring fingertips are mostly horizontal when the hand is upright, which made an
+ * open (five-spread) palm measure like fingers held together. Pass the frame aspect
+ * (videoWidth / videoHeight) to measure in isotropic units. aspect = 1 keeps raw coords.
+ */
+export function correctAspect(lm: Landmark[], aspect: number): Landmark[] {
+  if (!lm || !Number.isFinite(aspect) || aspect <= 0 || Math.abs(aspect - 1) < 1e-3) return lm;
+  return lm.map((p) => ({ x: p.x * aspect, y: p.y, z: p.z }));
+}
+
 export function handFeatures(lm: Landmark[]): ShapeFeatures | null {
   if (!lm || lm.length < 21) return null;
   const wrist = lm[0];
@@ -74,12 +86,28 @@ export function handFeatures(lm: Landmark[]): ShapeFeatures | null {
   };
 }
 
-export const TOGETHER_GAP_MAX = 0.46;
-export const SPREAD_GAP_MIN = 0.52;
+// Thresholds in isotropic (aspect-corrected) palm-lengths. On real camera frames an
+// upright open palm measures ~0.46-0.48 and fingers held together ~0.32-0.39.
+export const TOGETHER_GAP_MAX = 0.41;
+export const SPREAD_GAP_MIN = 0.43;
 export const THREE_PINCH_MAX = 0.42;
+// Angle (degrees) between the index finger direction (MCP 5 -> tip 8) and the pinky
+// direction (MCP 17 -> tip 20). Fingertip gaps shrink when an open hand is turned or
+// foreshortened (a sideways open palm measured 0.32 palm-lengths, below fingers held
+// together at ~0.33-0.36), but the fan between the outer fingers stays wide:
+// open palms ~26-29 deg, fingers held together ~0-3 deg on the camera samples.
+export const SPREAD_FAN_MIN_DEG = 14;
 
-export function classifyHandShape(lm: Landmark[]): HandShape {
-  const f = handFeatures(lm);
+export function fingerFanDeg(lm: Landmark[]): number {
+  const dir = (mcp: number, tip: number) => Math.atan2(lm[tip].y - lm[mcp].y, lm[tip].x - lm[mcp].x);
+  let d = Math.abs(dir(5, 8) - dir(17, 20)) * (180 / Math.PI);
+  if (d > 180) d = 360 - d;
+  return d;
+}
+
+export function classifyHandShape(lm: Landmark[], aspect = 1): HandShape {
+  const c = correctAspect(lm, aspect);
+  const f = handFeatures(c);
   if (!f) return 'none';
   const [sIndex, sMiddle, sRing, sPinky] = f.scores;
 
@@ -103,6 +131,7 @@ export function classifyHandShape(lm: Landmark[]): HandShape {
 
   const fourExtended = sIndex >= 0.5 && sMiddle >= 0.5 && sRing >= 0.5 && sPinky >= 0.5;
   if (fourExtended) {
+    if (fingerFanDeg(c) >= SPREAD_FAN_MIN_DEG) return 'five_spread';
     if (f.fingerGap >= SPREAD_GAP_MIN && f.thumbSpread >= 0.6) return 'five_spread';
     if (f.fingerGap < TOGETHER_GAP_MAX) return 'fingers_together';
     return f.fingerGap < (TOGETHER_GAP_MAX + SPREAD_GAP_MIN) / 2 ? 'fingers_together' : 'five_spread';

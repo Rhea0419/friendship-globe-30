@@ -20,7 +20,7 @@ type HandLandmarkerLike = {
 declare global {
   interface Window {
     /** Test hook: lets automated tests feed synthetic landmark frames through the real engine. */
-    __gestureFeed?: (landmarks: Landmark[] | null, now?: number) => void;
+    __gestureFeed?: (landmarks: Landmark[] | null, now?: number, aspect?: number) => void;
     __gestureVideoState?: () => { readyState: number; videoWidth: number; paused: boolean; currentTime: number; delegate: string };
   }
 }
@@ -81,9 +81,9 @@ export function useHandTracking(options: HandTrackingOptions) {
     });
 
     // Test hook (used by automated landmark tests; harmless in production).
-    window.__gestureFeed = (landmarks, now) => {
+    window.__gestureFeed = (landmarks, now, aspect) => {
       testFeedActive = true;
-      engine.process(landmarks, now ?? performance.now());
+      engine.process(landmarks, now ?? performance.now(), aspect ?? 1);
     };
     window.__gestureVideoState = () => ({
       readyState: video.readyState,
@@ -211,7 +211,8 @@ export function useHandTracking(options: HandTrackingOptions) {
           if (!result) return;
           if (testFeedActive) return;
           const landmarks = result.landmarks[0] ?? null;
-          engine.process(landmarks, performance.now());
+          const aspect = video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1;
+          engine.process(landmarks, performance.now(), aspect);
         };
         frame = window.requestAnimationFrame(loop);
       } catch (caught) {

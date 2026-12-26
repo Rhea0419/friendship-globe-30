@@ -91,8 +91,11 @@ export class GestureEngine {
     this.fistSince = 0;
   }
 
-  /** Feed one frame. lm is null when no hand is detected. now in ms. */
-  process(lm: Landmark[] | null, now: number) {
+  /**
+   * Feed one frame. lm is null when no hand is detected. now in ms.
+   * aspect = camera frame width / height, used only for pose classification.
+   */
+  process(lm: Landmark[] | null, now: number, aspect = 1) {
     if (!lm || lm.length < 21) {
       // losing the hand while pinching counts as a release
       if (this.pinchActive) this.releasePinch(now);
@@ -101,7 +104,7 @@ export class GestureEngine {
       return;
     }
     const mode = this.events.getMode();
-    const raw = classifyHandShape(lm);
+    const raw = classifyHandShape(lm, aspect);
 
     // shape hysteresis
     if (raw !== this.candidate) {
