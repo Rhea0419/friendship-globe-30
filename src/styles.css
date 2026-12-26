@@ -693,7 +693,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   top: 22%;
   z-index: 5;
   text-align: center;
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-size: clamp(26px, 7vw, 34px);
   letter-spacing: 0.08em;
   color: #4a3a22;
@@ -765,7 +765,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 
 .letter-sheet-line {
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-size: clamp(11px, 3vw, 13px);
   line-height: 1.7;
   letter-spacing: 0.04em;
@@ -774,7 +774,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .letter-sheet-sign {
   margin-top: auto;
   align-self: flex-end;
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-size: 11px;
   letter-spacing: 0.1em;
   color: #7a5e30;
@@ -1123,15 +1123,15 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 
 @font-face {
-  font-family: "Long Cang Letter";
-  src: url("./assets/fonts/long-cang-letter.woff2") format("woff2");
+  font-family: "Peak Plus Letter";
+  src: url("./assets/fonts/peak-plus-letter.woff") format("woff");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 
 .letter-sheet-to {
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-weight: 400;
 }
 
@@ -1221,7 +1221,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .letter-paper-to,
 .letter-paper-line,
 .letter-paper-sign {
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-weight: 400;
   color: #3c2d1d;
 }
@@ -1277,7 +1277,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
   color: #3d2c14;
   border-radius: 999px;
   padding: 11px 22px;
-  font-family: "Long Cang Letter", "Long Cang", cursive;
+  font-family: "Peak Plus Letter", cursive;
   font-size: 20px;
   letter-spacing: 0.12em;
   box-shadow: 0 8px 18px rgba(90, 64, 24, 0.16);
