@@ -67,6 +67,12 @@ export type GlobeHandle = {
   isCountryExploring: () => boolean;
   /** Gesture mode: stop the idle auto-spin so a held-still focus is not rotated away. */
   setIdleSpinSuppressed: (suppressed: boolean) => void;
+  /** Debug: id of the photo place the globe last settled on. */
+  getSettledPhotoId: () => string | null;
+  /** Debug: photo place nearest to the screen centre. */
+  getNearestPhotoId: () => string | null;
+  /** Debug: countries whose photo-region outlines are drawn. */
+  getPhotoOutlineCountries: () => string[];
 };
 
 type GlobeOptions = {
@@ -675,6 +681,9 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   let exploreCountry: string | null = null;
   let rotateZoomUntil = 0;
   let idleSpinSuppressed = false;
+  let snapPending = false;
+  let settledPhotoId: string | null = null;
+  let snapFlight = false;
   let centerLockDrift = 0;
 
   type Filament = {
@@ -701,6 +710,11 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
 
   const outlineRoot = new THREE.Group();
   globe.add(outlineRoot);
+  // outlines of every region that has photos, always visible in overview so footprints can be found while rotating
+  const photoOutlineRoot = new THREE.Group();
+  globe.add(photoOutlineRoot);
+  let photoOutlineLines: Array<{ line: THREE.LineLoop; country: string; base: number; glow: boolean }> = [];
+  let photoOutlineCountries: string[] = [];
   let outlineLines: Line2[] = [];
   let outlineTarget = 0;
   let outlineOpacity = 0;
@@ -711,6 +725,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     .then((response) => (response.ok ? response.json() : Promise.reject(new Error('countries'))))
     .then((data: CountryRings) => {
       countryRings = data;
+      rebuildPhotoOutlines();
       if (focusId) showOutlineFor(focusId);
     })
     .catch(() => undefined);
@@ -1355,6 +1370,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
 
   function finishReveal() {
     revealPending = false;
+    if (!cityId) snapPending = true;
     arcsReveal = 1;
     markers.forEach((marker) => {
       marker.reveal = 1;
@@ -1728,6 +1744,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     if (activePointers.size < 2) pinchDistance = 0;
     if (activePointers.size === 0) {
       dragging = false;
+      if (pointerMoved && !cityId) snapPending = true;
       if (!pointerMoved) {
         const photo = cityId ? pickPhoto(event) : null;
         if (photo !== null && cityId) {
@@ -1815,6 +1832,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     resolveFlight();
     targetRadius = fittedRadius;
     lastInteract = performance.now();
+    snapPending = true;
     return Promise.resolve();
   }
 
@@ -1899,6 +1917,107 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       });
     });
     outlineTarget = 1;
+  }
+
+  function photoMemories(): Memory[] {
+    return memories.filter((m) => m.media && m.media.length > 0);
+  }
+
+  function rebuildPhotoOutlines() {
+    photoOutlineLines.forEach(({ line }) => {
+      line.geometry.dispose();
+      (line.material as THREE.Material).dispose();
+      photoOutlineRoot.remove(line);
+    });
+    photoOutlineLines = [];
+    photoOutlineCountries = [];
+    if (!countryRings) return;
+    const countries: string[] = [];
+    photoMemories().forEach((m) => {
+      const name = findCountryName(m);
+      if (name && !countries.includes(name)) countries.push(name);
+    });
+    photoOutlineCountries = countries;
+    countries.forEach((name) => {
+      (countryRings as CountryRings)[name]?.forEach((poly) => {
+        poly.forEach((ring) => {
+          if (ring.length < 3) return;
+          const positions: number[] = [];
+          ring.forEach(([lng, lat]) => {
+            const v = latLngToVector3(lat, lng, EARTH_RADIUS * 1.006);
+            positions.push(v.x, v.y, v.z);
+          });
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+          const material = new THREE.LineBasicMaterial({
+            color: new THREE.Color('#f6d48a').getHex(),
+            transparent: true,
+            opacity: 0.95,
+            depthWrite: false,
+          });
+          const line = new THREE.LineLoop(geometry, material);
+          line.frustumCulled = false;
+          line.renderOrder = 5;
+          photoOutlineRoot.add(line);
+          photoOutlineLines.push({ line, country: name, base: 0.95, glow: false });
+        });
+      });
+    });
+  }
+
+  function nearestPhotoMemory(): Memory | null {
+    const list = photoMemories();
+    if (list.length === 0) return null;
+    const hit = screenCenterHit();
+    let local: THREE.Vector3;
+    if (hit) {
+      local = hit.clone().sub(globe.position).applyQuaternion(globe.quaternion.clone().invert()).normalize();
+    } else {
+      local = cameraDirection().applyQuaternion(globe.quaternion.clone().invert()).normalize();
+    }
+    let best: Memory | null = null;
+    let bestDot = -Infinity;
+    list.forEach((m) => {
+      const d = latLngToVector3(m.lat, m.lng, 1).normalize().dot(local);
+      if (d > bestDot) {
+        bestDot = d;
+        best = m;
+      }
+    });
+    return best;
+  }
+
+  /** Settle the overview on the nearest place that has photos. */
+  function snapToNearestPhoto() {
+    snapPending = false;
+    if (cityId || revealPending || dragging) return;
+    const memory = nearestPhotoMemory();
+    if (!memory) return;
+    settledPhotoId = memory.id;
+    const country = findCountryName(memory);
+    if (country) {
+      centerCountry = country;
+      countryFocusMemory = memory.id;
+      centerLockQuat = null;
+      // photo-region edges are already drawn thinly; a second focused outline stacks into a thick white band
+      outlineTarget = 0;
+      options.onCountryFocus?.(country);
+    }
+    if (focusId !== memory.id) {
+      focusId = memory.id;
+      options.onFocusChange?.(memory.id);
+    }
+    highlightedId = memory.id;
+    const local = latLngToVector3(memory.lat, memory.lng, 1);
+    const target = facingQuaternion(local, cameraDirection());
+    inertiaYaw = 0;
+    inertiaPitch = 0;
+    if (globe.quaternion.angleTo(target) < 0.01) {
+      globe.quaternion.copy(target);
+      return;
+    }
+    snapFlight = true;
+    void beginFlight(target, fittedRadius);
   }
 
   /** Point on the globe under the centre of the screen (accounts for the view offset). */
@@ -2091,6 +2210,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       if (globe.quaternion.angleTo(flyTarget) < 0.012 && Math.abs(radius - targetRadius) < 0.03) {
         globe.quaternion.copy(flyTarget);
         flyTarget = null;
+        snapFlight = false;
         resolveFlight();
       }
     } else if (!dragging && (inertiaYaw !== 0 || inertiaPitch !== 0) && performance.now() - lastGestureRotateAt > 60) {
@@ -2100,7 +2220,12 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       inertiaPitch *= decay;
       if (Math.abs(inertiaYaw) < 0.0004) inertiaYaw = 0;
       if (Math.abs(inertiaPitch) < 0.0004) inertiaPitch = 0;
-    } else if (!dragging && !revealPending && performance.now() - lastInteract > 4200 && !idleSpinSuppressed) {
+    } else if (snapPending && !dragging && !revealPending && !cityId && inertiaYaw === 0 && inertiaPitch === 0) {
+      snapToNearestPhoto();
+    } else if (!dragging && !revealPending && !cityId && settledPhotoId === null && !snapFlight && performance.now() - lastInteract > 1200) {
+      // initial overview (e.g. after the opening letter) should also rest on a photo place
+      snapPending = true;
+    } else if (!dragging && !revealPending && performance.now() - lastInteract > 4200 && !idleSpinSuppressed && settledPhotoId === null) {
       const idle = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.035);
       globe.quaternion.premultiply(idle);
     }
@@ -2251,6 +2376,21 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       } else if (candidate !== focusId && time - focusCandidateSince > 0.22) {
         setFocus(candidate, true);
       }
+    }
+
+    // photo-region outlines: always visible in overview; the settled/focused country is brighter
+    {
+      const settledCountry = settledPhotoId ? findCountryName(memories.find((m) => m.id === settledPhotoId) as Memory) : null;
+      const focusCountry = centerCountry ?? settledCountry;
+      const overviewVisible = !revealPending;
+      photoOutlineRoot.visible = overviewVisible && photoOutlineLines.length > 0;
+      photoOutlineLines.forEach((item) => {
+        const focused = focusCountry !== null && item.country === focusCountry;
+        const dim = cityId ? 0.55 : 1;
+        const target = (focused ? 1 : 0.78) * dim;
+        (item.line.material as THREE.LineBasicMaterial).opacity += (target - (item.line.material as THREE.LineBasicMaterial).opacity) * (1 - Math.exp(-dt * 4));
+        item.line.visible = overviewVisible;
+      });
     }
 
     // outline fade + shimmer
@@ -2489,6 +2629,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     setMemories(next) {
       memories = next;
       rebuildMarkers();
+      rebuildPhotoOutlines();
     },
     focusMemory(id) {
       const memory = memories.find((item) => item.id === id);
@@ -2512,6 +2653,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       flyTarget = null;
       resolveFlight();
       rotateInternal(dx, dy);
+      if (!cityId) snapPending = true;
     },
     gestureRotate(dx, dy) {
       if (!cityId) rotateZoomUntil = performance.now() + 700;
@@ -2524,6 +2666,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         if (centerLockDrift > 0.09) clearCenterCountry();
       }
       rotateInternal(dx, dy);
+      if (!cityId) snapPending = true;
       inertiaYaw = dx * 0.35;
       inertiaPitch = dy * 0.35;
       lastGestureRotateAt = performance.now();
@@ -2719,6 +2862,15 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     },
     setIdleSpinSuppressed(suppressed) {
       idleSpinSuppressed = suppressed;
+    },
+    getSettledPhotoId() {
+      return settledPhotoId;
+    },
+    getNearestPhotoId() {
+      return nearestPhotoMemory()?.id ?? null;
+    },
+    getPhotoOutlineCountries() {
+      return [...photoOutlineCountries];
     },
     getExploreCountry() {
       return exploreCountry;
