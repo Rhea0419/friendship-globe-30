@@ -65,6 +65,8 @@ export default function App() {
   const [cityId, setCityId] = useState<string | null>(null);
   const [, setFocusId] = useState<string | null>(null);
   const [lightboxSlide, setLightboxSlide] = useState(0);
+  const [clusterIds, setClusterIds] = useState<string[] | null>(null);
+  const clusterOpenedAt = useRef(0);
   const cityIdRef = useRef<string | null>(null);
   const lightboxIdRef = useRef<string | null>(null);
   cityIdRef.current = cityId;
@@ -96,7 +98,14 @@ export default function App() {
       onSelect: (id) => {
         stopTour();
         setHintVisible(false);
+        setClusterIds(null);
         enterCity(id);
+      },
+      onCluster: (ids) => {
+        stopTour();
+        setHintVisible(false);
+        clusterOpenedAt.current = performance.now();
+        setClusterIds(ids);
       },
       onPhotoTap: (memoryId, index) => {
         setLightboxSlide(index);
@@ -596,6 +605,34 @@ export default function App() {
         <button className="letter-replay" onClick={replayLetter} aria-label="重温开场信" title="重温开场信">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6" width="17" height="12" rx="1.5" /><path d="M4 7l8 6 8-6" /></svg>
         </button>
+      )}
+
+      {clusterIds && clusterIds.length > 1 && (
+        <div className="cluster-chooser" role="dialog" aria-label="选择地点">
+          <p>这里有几个地点，选一个打开</p>
+          <div className="cluster-list">
+            {clusterIds.map((id) => {
+              const memory = memories.find((item) => item.id === id);
+              if (!memory) return null;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    // the tap that opened this chooser also produces a click; ignore it
+                    if (performance.now() - clusterOpenedAt.current < 450) return;
+                    setClusterIds(null);
+                    enterCity(id);
+                  }}
+                >
+                  <strong>{memory.city}</strong>
+                  {memory.year ? <span>{memory.year}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" className="cluster-close" onClick={() => setClusterIds(null)}>取消</button>
+        </div>
       )}
 
       {lightboxMemory && (

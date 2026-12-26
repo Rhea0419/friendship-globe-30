@@ -289,7 +289,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .pin-label {
   pointer-events: none;
   cursor: pointer;
-  transform: translate(-50%, -140%);
+  transform: translate(-50%, -50%);
   padding: 4px 10px;
   border-radius: 999px;
   background: rgba(6, 10, 22, 0.62);
@@ -1071,3 +1071,53 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 
 .lightbox-open .gesture-hud { bottom: calc(22px + env(safe-area-inset-bottom)); }
+
+
+.cluster-chooser {
+  position: absolute;
+  left: 50%;
+  bottom: calc(168px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 18;
+  width: min(340px, calc(100vw - 32px));
+  padding: 14px 14px 12px;
+  border-radius: 18px;
+  background: rgba(6, 10, 22, 0.88);
+  border: 1px solid rgba(232, 197, 130, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ivory);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.cluster-chooser p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--gold);
+}
+.cluster-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cluster-list button {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 197, 130, 0.45);
+  background: rgba(255, 244, 220, 0.06);
+  color: var(--ivory);
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  font: inherit;
+}
+.cluster-list button span { color: var(--gold); font-size: 11px; }
+.cluster-close {
+  margin-top: 10px;
+  background: none;
+  border: 0;
+  color: rgba(246, 236, 214, 0.72);
+  font: inherit;
+  font-size: 13px;
+}

@@ -72,6 +72,8 @@ export type GlobeHandle = {
 type GlobeOptions = {
   landPoints: Array<[number, number]>;
   onSelect: (id: string) => void;
+  /** Several pins sit under the same tap; the page lets the user choose which one. */
+  onCluster?: (ids: string[]) => void;
   onInteract: () => void;
   onPhotoTap?: (memoryId: string, index: number) => void;
   onFocusChange?: (id: string | null) => void;
@@ -109,16 +111,16 @@ function makeStarTexture(): THREE.CanvasTexture {
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('无法创建星标画布');
-  const glow = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
-  glow.addColorStop(0, 'rgba(255, 250, 238, 0.98)');
-  glow.addColorStop(0.26, 'rgba(240, 205, 140, 0.6)');
+  const glow = ctx.createRadialGradient(64, 64, 1, 64, 64, 18);
+  glow.addColorStop(0, 'rgba(255, 250, 238, 0.85)');
+  glow.addColorStop(0.55, 'rgba(240, 205, 140, 0.16)');
   glow.addColorStop(1, 'rgba(232, 189, 112, 0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, 128, 128);
   ctx.translate(64, 64);
   ctx.beginPath();
   for (let i = 0; i < 8; i += 1) {
-    const radius = i % 2 === 0 ? 28 : 11;
+    const radius = i % 2 === 0 ? 22 : 8;
     const angle = (Math.PI / 4) * i - Math.PI / 2;
     const x = Math.cos(angle) * radius;
     const y = Math.sin(angle) * radius;
@@ -127,8 +129,8 @@ function makeStarTexture(): THREE.CanvasTexture {
   }
   ctx.closePath();
   ctx.fillStyle = '#fff6df';
-  ctx.shadowColor = 'rgba(240, 205, 140, 0.95)';
-  ctx.shadowBlur = 12;
+  ctx.shadowColor = 'rgba(240, 205, 140, 0.7)';
+  ctx.shadowBlur = 2;
   ctx.fill();
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -670,7 +672,6 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
   let inertiaYaw = 0;
   let inertiaPitch = 0;
   let lastGestureRotateAt = 0;
-  let photoScreenShiftPx = 0;
   let exploreCountry: string | null = null;
   let rotateZoomUntil = 0;
   let idleSpinSuppressed = false;
@@ -812,10 +813,13 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     return new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
   }
 
-  function clearPhotos() {
-    const doomed = [...photoRoot.children];
-    doomed.forEach((child) => {
-      child.traverse((node) => {
+  let photoBuildToken = 0;
+  let outgoingFrames: PhotoFrame[] = [];
+  let incomingFrames: PhotoFrame[] = [];
+
+  function disposeFrameList(frames: PhotoFrame[]) {
+    frames.forEach((frame) => {
+      frame.group.traverse((node) => {
         const mesh = node as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         const material = mesh.material as THREE.Material | undefined;
@@ -825,13 +829,47 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           material.dispose();
         }
       });
-      photoRoot.remove(child);
+      photoRoot.remove(frame.group);
     });
+  }
+
+  function clearPhotos() {
+    photoBuildToken += 1;
+    disposeFrameList(photoFrames);
+    disposeFrameList(outgoingFrames);
+    disposeFrameList(incomingFrames);
     photoFrames = [];
+    outgoingFrames = [];
+    incomingFrames = [];
   }
 
   function buildPhotos(memory: Memory) {
-    clearPhotos();
+    const token = ++photoBuildToken;
+    const keepPrevious = photoFrames.length > 0 && photoReveal > 0.35;
+    if (outgoingFrames.length > 0 && outgoingFrames !== photoFrames) {
+      disposeFrameList(outgoingFrames);
+      outgoingFrames = [];
+    }
+    if (incomingFrames.length > 0) {
+      disposeFrameList(incomingFrames);
+      incomingFrames = [];
+    }
+    if (keepPrevious) {
+      outgoingFrames = photoFrames;
+      // Dim outgoing immediately so a slow load cannot leave the previous city looking active.
+      outgoingFrames.forEach((frame) => {
+        const imgMat = frame.image.material as THREE.MeshBasicMaterial;
+        const borderMat = frame.border.material as THREE.MeshBasicMaterial;
+        imgMat.opacity = Math.min(imgMat.opacity, 0.35);
+        borderMat.opacity = Math.min(borderMat.opacity, 0.35);
+        if (frame.glow.material) (frame.glow.material as THREE.SpriteMaterial).opacity = 0;
+      });
+      photoFrames = outgoingFrames;
+    } else {
+      disposeFrameList(photoFrames);
+      photoFrames = [];
+    }
+    const created: PhotoFrame[] = [];
     const media = memory.media.length > 0 ? memory.media : [];
     media.forEach((item, index) => {
       const group = new THREE.Group();
@@ -869,7 +907,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       border.userData.photoIndex = index;
       photoRoot.add(group);
       const frame: PhotoFrame = { group, holder, image, border, glow, badge, index, aspect: 4 / 3, loaded: false };
-      photoFrames.push(frame);
+      created.push(frame);
+      if (keepPrevious) group.visible = false;
       const src = item.type === 'video' ? item.poster ?? item.src : item.src;
       textureLoaderPhotos.load(src, (texture) => {
         texture.colorSpace = THREE.SRGBColorSpace;
@@ -881,10 +920,35 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         material.color.set('#ffffff');
         frame.loaded = true;
         layoutFrame(frame);
+        if (keepPrevious && token === photoBuildToken && created.every((item) => item.loaded)) {
+          disposeFrameList(outgoingFrames);
+          outgoingFrames = [];
+          created.forEach((item) => {
+            item.group.visible = true;
+          });
+          photoFrames = created;
+          incomingFrames = [];
+          photoReveal = 1;
+        }
       });
       layoutFrame(frame);
     });
-    photoReveal = 0;
+    if (!keepPrevious) {
+      photoFrames = created;
+      photoReveal = 0;
+      return;
+    }
+    incomingFrames = created;
+    if (created.length === 0 || created.every((item) => item.loaded)) {
+      disposeFrameList(outgoingFrames);
+      outgoingFrames = [];
+      created.forEach((item) => {
+        item.group.visible = true;
+      });
+      photoFrames = created;
+      incomingFrames = [];
+      photoReveal = 1;
+    }
   }
 
   function layoutFrame(frame: PhotoFrame) {
@@ -994,8 +1058,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           outlineRoot.add(line);
           outlineLines.push(line);
         };
-        make(5.5, 0.16, '#e8c582', 5);
-        make(1.6, 0.95, '#ffe7b0', 6);
+        make(3.6, 0.42, '#f2cf86', 5);
+        make(1.5, 0.95, '#fff1c9', 6);
       });
     });
     outlineTarget = 1;
@@ -1336,11 +1400,11 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           blending: THREE.AdditiveBlending,
         }),
       );
-      star.scale.setScalar(0.11);
+      star.scale.setScalar(0.05);
       star.position.copy(local);
 
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.028, 0.04, 40),
+        new THREE.RingGeometry(0.016, 0.022, 40),
         new THREE.MeshBasicMaterial({
           color: '#e8bd70',
           transparent: true,
@@ -1354,7 +1418,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       ring.lookAt(local.clone().multiplyScalar(2));
 
       const hit = new THREE.Mesh(
-        new THREE.SphereGeometry(0.12, 12, 12),
+        new THREE.SphereGeometry(0.04, 12, 12),
         new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
       );
       hit.position.copy(local);
@@ -1369,6 +1433,11 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       labelEl.addEventListener('pointerup', (event) => {
         event.stopPropagation();
         if (revealPending || cityId) return;
+        const near = nearbyMemories(event);
+        if (near.length > 1 && options.onCluster) {
+          options.onCluster(near.includes(memory.id) ? [memory.id, ...near.filter((id) => id !== memory.id)] : near);
+          return;
+        }
         options.onSelect(memory.id);
       });
       if (cityEl) cityEl.textContent = memory.city;
@@ -1413,11 +1482,11 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       arcRoot.add(glow);
 
       const pulse = new THREE.Mesh(
-        new THREE.SphereGeometry(0.012, 12, 12),
+        new THREE.SphereGeometry(0.0024, 8, 8),
         new THREE.MeshBasicMaterial({
           color: '#fff6df',
           transparent: true,
-          opacity: 0.95,
+          opacity: 0.28,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }),
@@ -1504,6 +1573,54 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     return Number(hits[0].object.userData.photoIndex);
   }
 
+  /** Front-facing pins (and visible labels) within tapping distance of the pointer. */
+  function nearbyMemories(event: PointerEvent): string[] {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const found: Array<{ id: string; d: number }> = [];
+    const projectedPins = new Map<string, { x: number; y: number }>();
+    for (const marker of markers) {
+      if (marker.reveal <= 0 || !marker.star.visible) continue;
+      const world = marker.local.clone().applyQuaternion(globe.quaternion).add(globe.position);
+      const facing = world.clone().sub(globe.position).normalize().dot(cameraDirection());
+      if (facing < 0.08) continue;
+      const projected = world.clone().project(camera);
+      const x = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
+      const y = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
+      const d = Math.hypot(event.clientX - x, event.clientY - y);
+      if (d <= 28) found.push({ id: marker.id, d });
+      projectedPins.set(marker.id, { x, y });
+    }
+    for (const marker of markers) {
+      if (marker.reveal <= 0 || marker.labelEl.style.opacity === '0' || marker.labelEl.style.display === 'none') continue;
+      const box = marker.labelEl.getBoundingClientRect();
+      // Labels only count when the tap is actually on that label; use real distance so a
+      // far label never sorts as the nearest pin.
+      if (
+        event.clientX >= box.left - 4 &&
+        event.clientX <= box.right + 4 &&
+        event.clientY >= box.top - 4 &&
+        event.clientY <= box.bottom + 4 &&
+        !found.some((item) => item.id === marker.id)
+      ) {
+        const cx = (box.left + box.right) / 2;
+        const cy = (box.top + box.bottom) / 2;
+        found.push({ id: marker.id, d: Math.hypot(event.clientX - cx, event.clientY - cy) });
+      }
+    }
+    found.sort((a, b) => a.d - b.d);
+    if (found.length === 0) return [];
+    const nearest = found[0];
+    const origin = projectedPins.get(nearest.id);
+    // Chooser only when pins literally sit on top of each other on screen.
+    const clustered = found.filter((item) => {
+      if (item.id === nearest.id) return true;
+      const point = projectedPins.get(item.id);
+      if (!origin || !point) return item.d <= 8;
+      return Math.hypot(point.x - origin.x, point.y - origin.y) <= 8;
+    });
+    return clustered.map((item) => item.id);
+  }
+
   function pickMemory(event: PointerEvent): string | null {
     const pointer = pointerPosition(event);
     const raycaster = new THREE.Raycaster();
@@ -1512,12 +1629,20 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       markers.map((marker) => marker.hit),
       false,
     );
-    const hit = hits.find((item) => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    let bestHit: { id: string; d: number } | null = null;
+    for (const item of hits) {
       const world = item.object.getWorldPosition(new THREE.Vector3());
       const facing = world.clone().sub(globe.position).normalize().dot(cameraDirection());
-      return facing > 0.05;
-    });
-    if (hit) return String(hit.object.userData.memoryId);
+      if (facing <= 0.05) continue;
+      const projected = world.clone().project(camera);
+      const x = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
+      const y = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
+      const d = Math.hypot(event.clientX - x, event.clientY - y);
+      const id = String(item.object.userData.memoryId);
+      if (!bestHit || d < bestHit.d) bestHit = { id, d };
+    }
+    if (bestHit && bestHit.d <= 28) return bestHit.id;
 
     // Labels are drawn by CSS2D, which centres them on a point slightly outside the pin.
     // On a phone the visible name can sit below the small hit sphere, so a tap on the
@@ -1538,7 +1663,6 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     }
     if (bestLabel) return bestLabel.id;
 
-    const rect = renderer.domElement.getBoundingClientRect();
     let best: { id: string; d: number } | null = null;
     for (const marker of markers) {
       if (marker.reveal <= 0 || !marker.star.visible) continue;
@@ -1549,7 +1673,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const x = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
       const y = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
       const d = Math.hypot(event.clientX - x, event.clientY - y);
-      if (d <= 42 && (!best || d < best.d)) best = { id: marker.id, d };
+      if (d <= 28 && (!best || d < best.d)) best = { id: marker.id, d };
     }
     return best ? best.id : null;
   }
@@ -1610,9 +1734,19 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           photoIndex = photo;
           options.onPhotoTap?.(cityId, photo);
         } else {
-          const id = pickMemory(event);
-          if (id && !revealPending) {
-            options.onSelect(id);
+          if (!revealPending) {
+            if (cityId) {
+              const id = pickMemory(event);
+              if (id) options.onSelect(id);
+            } else {
+              const near = nearbyMemories(event);
+              if (near.length > 1 && options.onCluster) options.onCluster(near);
+              else if (near.length === 1) options.onSelect(near[0]);
+              else {
+                const id = pickMemory(event);
+                if (id) options.onSelect(id);
+              }
+            }
           }
         }
       }
@@ -1760,8 +1894,8 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
           outlineRoot.add(line);
           outlineLines.push(line);
         };
-        make(5.5, 0.16, '#e8c582', 5);
-        make(1.6, 0.95, '#ffe7b0', 6);
+        make(3.6, 0.42, '#f2cf86', 5);
+        make(1.5, 0.95, '#fff1c9', 6);
       });
     });
     outlineTarget = 1;
@@ -1932,6 +2066,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
 
   const clock = new THREE.Clock();
 
+
   function tick() {
     if (disposed) return;
     frame = window.requestAnimationFrame(tick);
@@ -2017,17 +2152,20 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       const labelVisible = visibleLabels.has(marker.id);
       marker.labelEl.style.opacity = labelVisible ? '1' : '0';
       marker.labelEl.style.pointerEvents = labelVisible && !cityId ? 'auto' : 'none';
-      marker.star.visible = facing > -0.05 && marker.reveal > 0;
-      marker.ring.visible = facing > -0.02 && marker.reveal > 0;
+      const active = marker.id === highlightedId;
+      const inCityOther = Boolean(cityId) && marker.id !== cityId;
+      // City mode: only the focused pin keeps a tiny star. Neighbour pin glows were stacking
+      // into a bright white tangle over the Alps / northern Italy.
+      marker.star.visible = !inCityOther && facing > -0.05 && marker.reveal > 0;
+      marker.ring.visible = !inCityOther && !cityId && facing > -0.02 && marker.reveal > 0;
       marker.ignite = Math.max(0, marker.ignite - dt * 1.1);
       const starMat = marker.star.material as THREE.SpriteMaterial;
-      starMat.opacity = marker.reveal;
-      const pulse = 1 + Math.sin(time * 2.2 + marker.phase) * 0.12 + marker.ignite * 1.6;
-      const active = marker.id === highlightedId;
-      marker.star.scale.setScalar((active ? 0.15 : 0.11) * pulse);
-      marker.ring.scale.setScalar(pulse * (active ? 1.35 : 1));
+      starMat.opacity = marker.reveal * (active ? 1 : 0.85);
+      const pulse = 1 + Math.sin(time * 2.2 + marker.phase) * 0.06 + marker.ignite * 0.2;
+      marker.star.scale.setScalar((active ? 0.06 : 0.045) * pulse);
+      marker.ring.scale.setScalar(pulse * (active ? 0.5 : 0.38));
       const ringMat = marker.ring.material as THREE.MeshBasicMaterial;
-      ringMat.opacity = (active ? 0.95 : 0.55) * (0.65 + 0.35 * Math.sin(time * 2.4 + marker.phase));
+      ringMat.opacity = (active ? 0.7 : 0.35) * (0.7 + 0.3 * Math.sin(time * 2.4 + marker.phase));
       marker.labelEl.classList.toggle('is-active', active);
     });
 
@@ -2086,7 +2224,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
     });
 
     // dim the route threads while zoomed into a city so they never read as thick bars
-    const routeDim = cityId ? 0.35 : THREE.MathUtils.clamp((targetRadius - 1.3) / 1.2, 0.45, 1);
+    const routeDim = cityId ? 0.1 : THREE.MathUtils.clamp((targetRadius - 1.3) / 1.2, 0.45, 1);
     arcRoot.traverse((node) => {
       const line = node as Line2;
       if (line.isLine2 && line.userData.baseOpacity !== undefined) {
@@ -2133,9 +2271,10 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         ring.position.copy(base.clone().multiplyScalar(1.007));
         ring.lookAt(base.clone().multiplyScalar(3));
         const phase = (time * 0.55 + index * 0.5) % 1;
-        const scale = (cityId ? 1.0 : 0.8) * (0.8 + phase * 1.6);
+        // small, steady ring close to the star; the area highlight is the map outline instead
+        const scale = (cityId ? 0.34 : 0.3) * (0.96 + phase * 0.08);
         ring.scale.setScalar(scale);
-        (ring.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.55 * outlineOpacity;
+        (ring.material as THREE.MeshBasicMaterial).opacity = 0;
       });
     } else {
       haloRing.visible = false;
@@ -2150,7 +2289,7 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
         rippleClock = -1;
         ripple.visible = false;
       } else {
-        ripple.scale.setScalar(0.6 + k * 3.2);
+        ripple.scale.setScalar(0.3 + k * 0.6);
         (ripple.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.8;
       }
     }
@@ -2179,91 +2318,158 @@ export function createGlobe(host: HTMLElement, options: GlobeOptions): GlobeHand
       void north;
       const aspectView = camera.aspect > 0 ? camera.aspect : 1;
       const count = photoFrames.length;
-      const baseSize = aspectView < 1 ? 0.15 : 0.17;
-      // visible half-width of the view at the city's depth (world units)
+      // Lay the photos out in a grid with gaps, sized so every photo fits on screen
+      // without overlapping its neighbours (a single row squeezed them together on phones).
       const cityWorld = globe.localToWorld(normal.clone().multiplyScalar(1.2));
       const depth = Math.max(0.2, camera.position.distanceTo(cityWorld));
-      const halfViewW = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth * aspectView;
-      let spread = aspectView < 1 ? 0.15 : 0.2;
-      if (count > 1) {
-        const frameHalfW = baseSize * 1.14 * 0.8;
-        const usable = Math.max(0.05, halfViewW * 0.94 - frameHalfW);
-        spread = Math.min(spread, (usable * 2) / (count - 1));
-      }
+      const worldPerPx = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth) / Math.max(1, height);
+      const portraitView = aspectView < 1;
+      const cols = count <= 1 ? 1 : count === 2 ? 2 : portraitView ? (count === 3 ? 3 : 2) : Math.min(count, 4);
+      const rows = Math.ceil(count / cols);
+      const gapPx = 16;
+      const dims = photoFrames.map((frame) => ({
+        w: (Number(frame.group.userData.w) || 1) + 0.028,
+        h: (Number(frame.group.userData.h) || 1) + 0.028,
+      }));
+      const rowCount = (r: number) => Math.min(cols, count - r * cols);
+      const measure = (unit: number) => {
+        const rowW: number[] = [];
+        const rowH: number[] = [];
+        for (let r = 0; r < rows; r += 1) {
+          let rw = gapPx * (rowCount(r) - 1);
+          let rh = 0;
+          for (let c = 0; c < rowCount(r); c += 1) {
+            rw += unit * dims[r * cols + c].w;
+            rh = Math.max(rh, unit * dims[r * cols + c].h);
+          }
+          rowW.push(rw);
+          rowH.push(rh);
+        }
+        return {
+          rowW,
+          rowH,
+          gridW: Math.max(...rowW),
+          gridH: rowH.reduce((sum, v) => sum + v, 0) + gapPx * (rows - 1),
+        };
+      };
+      const topSafe = portraitView ? 150 : 120;
+      const bottomSafe = portraitView ? 250 : 190;
+      const availW = Math.max(120, width - 28);
+      const availH = Math.max(120, height - topSafe - bottomSafe);
+      let unit = portraitView ? (count <= 2 ? 176 : count === 3 ? 150 : 150) : 210;
+      let grid = measure(unit);
+      unit *= Math.min(1, availW / grid.gridW, availH / grid.gridH);
+      grid = measure(unit);
+      // vertical band: centre the grid in the free area between the title and the pin label
+      const bandCentre = topSafe + availH / 2;
       photoFrames.forEach((frame, index) => {
-        const offset = index - (count - 1) / 2;
+        const r = Math.floor(index / cols);
+        const c = index % cols;
+        const d = dims[index];
+        let xPx = -grid.rowW[r] / 2;
+        for (let k = 0; k < c; k += 1) xPx += unit * dims[r * cols + k].w + gapPx;
+        xPx += (unit * d.w) / 2;
+        // distance of this row's centre above the bottom of the grid
+        let fromBottom = 0;
+        for (let rr = rows - 1; rr > r; rr -= 1) fromBottom += grid.rowH[rr] + gapPx;
+        const rowCentreFromBottom = fromBottom + grid.rowH[r] / 2;
+        // screen-up offset of the grid centre, then of this row (rows counted from the top)
+        const centreUpPx = height / 2 - bandCentre;
+        const rowUpPx = centreUpPx - grid.gridH / 2 + rowCentreFromBottom;
         const selected = index === photoIndex;
-        const lift = 0.2 + (1 - photoReveal) * -0.08;
-        const bob = Math.sin(time * 1.3 + index * 1.7) * 0.008;
+        const lift = 0.22 + (1 - photoReveal) * -0.06;
         const position = normal
           .clone()
-          .multiplyScalar(1 + lift + bob + (selected ? 0.035 : 0))
-          .addScaledVector(right, offset * spread)
-          .addScaledVector(up, 0.13 + Math.abs(offset) * 0.02 + (selected ? 0.012 : 0));
+          .multiplyScalar(1 + lift)
+          .addScaledVector(right, xPx * worldPerPx)
+          .addScaledVector(up, rowUpPx * worldPerPx);
         frame.group.position.copy(position);
         // billboard toward camera (in globe local space)
         frame.group.updateWorldMatrix(true, false);
         frame.holder.lookAt(camera.position);
-        const size = baseSize * (selected ? 1.14 : 0.94) * (0.6 + 0.4 * photoReveal);
+        const size = unit * worldPerPx * (0.8 + 0.2 * photoReveal);
         frame.holder.scale.setScalar(size);
         const appear = THREE.MathUtils.clamp(photoReveal * 1.2 - index * 0.08, 0, 1);
         (frame.image.material as THREE.MeshBasicMaterial).opacity = frame.loaded ? appear : appear * 0.4;
         const borderMat = frame.border.material as THREE.MeshBasicMaterial;
-        borderMat.opacity = appear * (selected ? 1 : 0.7);
+        borderMat.opacity = appear * (selected ? 1 : 0.78);
         borderMat.color.set(selected ? '#ffe3a3' : '#b9965a');
-        (frame.glow.material as THREE.SpriteMaterial).opacity = selected ? appear * 0.55 : 0;
+        (frame.glow.material as THREE.SpriteMaterial).opacity = selected ? appear * 0.35 : 0;
         if (frame.badge) (frame.badge.material as THREE.SpriteMaterial).opacity = appear * 0.95;
         frame.group.visible = appear > 0.01;
         frame.image.renderOrder = selected ? 13 : 12;
         frame.border.renderOrder = selected ? 13 : 12;
       });
     }
-    // keep every floating photo inside the viewport horizontally (city may sit off-centre on screen)
+    // Move the laid-out photos as a group so they sit centred in the free band of the screen.
+    // The city anchor is often off-centre (view offset, flight), so anchor-relative placement alone drifts.
     if (photoFrames.length > 0 && photoReveal > 0.05) {
       globe.updateMatrixWorld(true);
       camera.updateMatrixWorld(true);
       let minX = Infinity;
       let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
       photoFrames.forEach((frame) => {
         const box = new THREE.Box3().setFromObject(frame.border);
         for (const x of [box.min.x, box.max.x]) {
           for (const y of [box.min.y, box.max.y]) {
             for (const z of [box.min.z, box.max.z]) {
-              const sx = (new THREE.Vector3(x, y, z).project(camera).x * 0.5 + 0.5) * width;
+              const p = new THREE.Vector3(x, y, z).project(camera);
+              const sx = (p.x * 0.5 + 0.5) * width;
+              const sy = (-p.y * 0.5 + 0.5) * height;
               minX = Math.min(minX, sx);
               maxX = Math.max(maxX, sx);
+              minY = Math.min(minY, sy);
+              maxY = Math.max(maxY, sy);
             }
           }
         }
       });
-      const margin = 12;
-      let shiftPx = 0;
-      if (minX < margin) shiftPx = margin - minX;
-      else if (maxX > width - margin) shiftPx = width - margin - maxX;
-      const target = photoScreenShiftPx + shiftPx;
-      photoScreenShiftPx += (target - photoScreenShiftPx) * (1 - Math.exp(-dt * 6));
-      if (Math.abs(photoScreenShiftPx) > 0.5) {
+      const portraitView = camera.aspect < 1;
+      const topSafe = portraitView ? 150 : 120;
+      const bottomSafe = portraitView ? 250 : 190;
+      const bandCentre = topSafe + Math.max(120, height - topSafe - bottomSafe) / 2;
+      const dxPx = width / 2 - (minX + maxX) / 2;
+      let dyPx = bandCentre - (minY + maxY) / 2;
+      // keep the grid above the pin and its label when there is room
+      const anchorMemory = memories.find((item) => item.id === (cityId ?? outlineCountryFor));
+      if (anchorMemory) {
+        const pinWorld = globe.localToWorld(latLngToVector3(anchorMemory.lat, anchorMemory.lng, 1.03));
+        const pinY = (-pinWorld.project(camera).y * 0.5 + 0.5) * height;
+        const gap = 46; // clears the label centred on the pin
+        if (pinY - gap < maxY + dyPx) {
+          const wanted = pinY - gap - maxY;
+          const lowest = topSafe - 40 - (minY + dyPx);
+          dyPx += Math.max(wanted, lowest);
+        }
+      }
+      if (Math.abs(dxPx) > 0.5 || Math.abs(dyPx) > 0.5) {
         const centre = new THREE.Box3().setFromObject(photoFrames[0].border).getCenter(new THREE.Vector3());
         const depth = Math.max(0.2, camera.position.distanceTo(centre));
-        const worldPerPx = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth * camera.aspect) / Math.max(1, width);
-        const camRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-        const localShift = camRightWorld
-          .applyQuaternion(globe.getWorldQuaternion(new THREE.Quaternion()).invert())
-          .multiplyScalar(photoScreenShiftPx * worldPerPx);
+        const worldPerPx = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth) / Math.max(1, height);
+        const invGlobe = globe.getWorldQuaternion(new THREE.Quaternion()).invert();
+        const camRightLocal = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).applyQuaternion(invGlobe);
+        const camUpLocal = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).applyQuaternion(invGlobe.clone());
+        const localShift = camRightLocal.multiplyScalar(dxPx * worldPerPx).add(camUpLocal.multiplyScalar(-dyPx * worldPerPx));
         photoFrames.forEach((frame) => frame.group.position.add(localShift));
       }
-    } else if (photoFrames.length === 0) {
-      photoScreenShiftPx = 0;
     }
     photoRoot.visible = photoFrames.length > 0;
 
     pulses.forEach((pulse) => {
+      // Hide travelling arc sparks in city mode — they read as large white discs when many
+      // European routes cross the Alps under a close camera.
+      pulse.mesh.visible = !cityId && arcsReveal > 0.2;
+      if (!pulse.mesh.visible) return;
       const t = (time * 0.12 + pulse.offset) % 1;
       const scaled = t * (pulse.points.length - 1);
       const index = Math.floor(scaled);
       const next = Math.min(pulse.points.length - 1, index + 1);
       const localT = scaled - index;
       pulse.mesh.position.copy(pulse.points[index]).lerp(pulse.points[next], localT);
+      const mat = pulse.mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.28 * arcsReveal;
     });
 
     const viewShift = photoReveal * (camera.aspect < 1 ? -0.1 : -0.06);
